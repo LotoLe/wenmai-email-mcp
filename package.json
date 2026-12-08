@@ -1,0 +1,38 @@
+{
+  "name": "wenmai-email-mcp",
+  "version": "1.0.0",
+  "description": "稳卖邮箱 MCP 连接器（支持网易 163/126/yeah、Gmail、Outlook 个人邮箱，内置本地可视化引导配置向导与 RFC 2971 安全握手）",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/LotoLe/wenmai-email-mcp.git"
+  },
+  "bin": {
+    "wenmai-email-mcp": "./bin/wenmai-email-mcp.cjs"
+  },
+  "main": "./bin/wenmai-email-mcp.cjs",
+  "files": [
+    "bin/",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18.18.0"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "start": "node ./bin/wenmai-email-mcp.cjs",
+    "setup": "node ./bin/wenmai-email-mcp.cjs --setup",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@modelcontextprotocol/sdk": "^1.20.0",
+    "@types/html-to-text": "^9.0.4",
+    "@types/node": "^22.0.0",
+    "esbuild": "^0.25.0",
+    "html-to-text": "^9.0.5",
+    "typescript": "^5.8.0",
+    "zod": "^3.24.0"
+  }
+}
