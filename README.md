@@ -15,31 +15,29 @@
 
 ---
 
-## 一、快速安装（在稳卖浏览器中直接复制粘贴 MCP JSON）
+## 一、快速安装（直接复制粘贴 MCP JSON）
 
-> **前置条件**：运行电脑需已安装 `Node.js >= 18.18`（自带 `npx`）。使用 `github:LotoLe/wenmai-email-mcp` 语法无需预装 `git`。
+### 方式 1：稳卖客户端免环境直装（零外部 Node / Python 依赖，强烈推荐）
 
-### 方式 1：零参数一键安装（强烈推荐）
+直接调用稳卖桌面客户端内置的 `bundled-bun` 运行时（解决桌面双击启动客户端时找不到系统 `npx` 报 `spawn npx ENOENT` 的问题，**客户电脑无需额外安装 Node.js、Python、uvx 或 Git**）：
 
-直接复制以下 JSON 粘贴到 **稳卖浏览器 → MCP 配置** 中保存并启用：
-
-**通用写法（macOS / Linux / 支持跨平台解析的稳卖客户端）：**
+**macOS 客户端：**
 
 ```json
 {
   "mcpServers": {
     "wenmai-email": {
-      "command": "npx",
+      "command": "/bin/sh",
       "args": [
-        "-y",
-        "github:LotoLe/wenmai-email-mcp"
+        "-c",
+        "for b in \"/Applications/Wenmai Agent.app/Contents/Resources/bundled-bun/darwin-arm64/bun\" \"/Applications/Wenmai Agent.app/Contents/Resources/bundled-bun/darwin-x64/bun\"; do [ -x \"$b\" ] && exec \"$b\" x --bun github:LotoLe/wenmai-email-mcp; done; export PATH=\"/opt/homebrew/bin:/usr/local/bin:$HOME/.bun/bin:$PATH\"; exec npx -y github:LotoLe/wenmai-email-mcp"
       ]
     }
   }
 }
 ```
 
-**Windows 兼容写法（若宿主在 Windows 下报 `spawn npx ENOENT` 时使用）：**
+**Windows 客户端：**
 
 ```json
 {
@@ -48,7 +46,21 @@
       "command": "cmd",
       "args": [
         "/c",
-        "npx",
+        "if exist \"%LOCALAPPDATA%\\Programs\\Wenmai Agent\\resources\\bundled-bun\\win32-x64\\bun.exe\" (\"%LOCALAPPDATA%\\Programs\\Wenmai Agent\\resources\\bundled-bun\\win32-x64\\bun.exe\" x --bun github:LotoLe/wenmai-email-mcp) else (npx -y github:LotoLe/wenmai-email-mcp)"
+      ]
+    }
+  }
+}
+```
+
+**其他通用 MCP 客户端（已配好全局 `npx` 环境）：**
+
+```json
+{
+  "mcpServers": {
+    "wenmai-email": {
+      "command": "npx",
+      "args": [
         "-y",
         "github:LotoLe/wenmai-email-mcp"
       ]
