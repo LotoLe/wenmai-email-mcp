@@ -7,7 +7,7 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import * as http from 'node:http';
 import { sanitizeSecretMessage, type StandaloneEmailManager } from './store';
-import type { EmailConnectorPermissionMode, EmailConnectorProviderId } from './types';
+import type { EmailConnectorPermissionMode } from './types';
 
 const IDLE_SHUTDOWN_MS = 30 * 60 * 1000;
 
@@ -159,29 +159,33 @@ export class SetupWizardServer {
         }
         const email = typeof body.email === 'string' ? body.email : '';
         const authCode = typeof body.authCode === 'string' ? body.authCode : '';
+        const displayName = typeof body.displayName === 'string' ? body.displayName : undefined;
         const permissionMode: EmailConnectorPermissionMode =
           body.permissionMode === 'allow_send' ? 'allow_send' : 'read_and_draft';
-        await this.manager.configureImapAccount({
+        const added = await this.manager.configureImapAccount({
           provider,
           email,
           authCode,
+          displayName,
           permissionMode,
           imapHost: typeof body.imapHost === 'string' ? body.imapHost : undefined,
           imapPort: typeof body.imapPort === 'number' ? body.imapPort : undefined,
           smtpHost: typeof body.smtpHost === 'string' ? body.smtpHost : undefined,
           smtpPort: typeof body.smtpPort === 'number' ? body.smtpPort : undefined,
         });
-        this.sendJson(res, 200, { ok: true, data: await this.manager.getPublicStatus() });
+        this.sendJson(res, 200, { ok: true, account: added, data: await this.manager.getPublicStatus() });
         return;
       }
 
       if (req.method === 'POST' && reqUrl.pathname === '/api/outlook-start') {
         const body = await readJsonBody(req);
         const clientId = typeof body.clientId === 'string' ? body.clientId : undefined;
+        const displayName = typeof body.displayName === 'string' ? body.displayName : undefined;
         const permissionMode: EmailConnectorPermissionMode =
           body.permissionMode === 'allow_send' ? 'allow_send' : 'read_and_draft';
         const started = await this.manager.startOutlookOAuth({
           clientId,
+          displayName,
           permissionMode,
           waitForCompletion: false,
         });
@@ -195,35 +199,38 @@ export class SetupWizardServer {
 
       if (req.method === 'POST' && reqUrl.pathname === '/api/permission') {
         const body = await readJsonBody(req);
-        const provider = body.provider as EmailConnectorProviderId;
+        const selector = String(body.accountId || body.provider || '');
         const permissionMode: EmailConnectorPermissionMode =
           body.permissionMode === 'allow_send' ? 'allow_send' : 'read_and_draft';
-        await this.manager.setPermissionMode(provider, permissionMode);
-        this.sendJson(res, 200, { ok: true, data: await this.manager.getPublicStatus() });
+        this.sendJson(res, 200, { ok: true, data: await this.manager.setPermissionMode(selector, permissionMode) });
+        return;
+      }
+
+      if (req.method === 'POST' && reqUrl.pathname === '/api/default') {
+        const body = await readJsonBody(req);
+        const selector = String(body.accountId || '');
+        this.sendJson(res, 200, { ok: true, data: await this.manager.setDefaultAccount(selector) });
         return;
       }
 
       if (req.method === 'POST' && reqUrl.pathname === '/api/toggle') {
         const body = await readJsonBody(req);
-        const provider = body.provider as EmailConnectorProviderId;
-        await this.manager.setEnabled(provider, Boolean(body.enabled));
-        this.sendJson(res, 200, { ok: true, data: await this.manager.getPublicStatus() });
+        const selector = String(body.accountId || body.provider || '');
+        this.sendJson(res, 200, { ok: true, data: await this.manager.setEnabled(selector, Boolean(body.enabled)) });
         return;
       }
 
       if (req.method === 'POST' && reqUrl.pathname === '/api/test') {
         const body = await readJsonBody(req);
-        const provider = body.provider as EmailConnectorProviderId;
-        await this.manager.testConnection(provider);
-        this.sendJson(res, 200, { ok: true, data: await this.manager.getPublicStatus() });
+        const selector = String(body.accountId || body.provider || '');
+        this.sendJson(res, 200, { ok: true, data: await this.manager.testConnection(selector) });
         return;
       }
 
       if (req.method === 'POST' && reqUrl.pathname === '/api/disconnect') {
         const body = await readJsonBody(req);
-        const provider = body.provider as EmailConnectorProviderId;
-        await this.manager.disconnect(provider);
-        this.sendJson(res, 200, { ok: true, data: await this.manager.getPublicStatus() });
+        const selector = String(body.accountId || body.provider || '');
+        this.sendJson(res, 200, { ok: true, data: await this.manager.disconnect(selector) });
         return;
       }
 
@@ -267,18 +274,32 @@ function renderWizardHtml(token: string): string {
     color: var(--text-1);
     line-height: 1.55;
   }
-  .wrap { max-width: 920px; margin: 0 auto; padding: 28px 20px 56px; }
+  .wrap { max-width: 920px; margin: 0 auto; padding: 26px 20px 56px; }
   .hero {
     display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
     margin-bottom: 18px;
   }
   .hero h1 { font-size: 22px; margin: 0; font-weight: 700; }
   .hero p { margin: 4px 0 0; font-size: 13px; color: var(--text-2); }
+  .hero-right { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
   .badge-vault {
-    display: inline-flex; align-items: center; gap: 6px;
+    display: inline-flex; align-items: center; gap: 5px;
     padding: 6px 12px; border-radius: 999px; font-size: 12px; font-weight: 600;
     background: var(--ok-bg); color: var(--ok);
   }
+  .accounts-trigger {
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 7px 14px; border-radius: 999px; font-size: 13px; font-weight: 600;
+    background: var(--card); color: var(--text-1); border: 1.5px solid var(--border);
+    cursor: pointer; transition: all .15s; box-shadow: 0 1px 4px rgba(15,23,42,0.04);
+  }
+  .accounts-trigger:hover { border-color: var(--primary); }
+  .accounts-count {
+    display: inline-flex; align-items: center; justify-content: center;
+    min-width: 20px; height: 20px; padding: 0 6px; border-radius: 999px;
+    font-size: 11.5px; font-weight: 700; background: var(--fill); color: var(--text-2);
+  }
+  .accounts-count.has { background: var(--primary); color: #fff; }
   .card {
     background: var(--card); border: 1px solid var(--border); border-radius: 14px;
     padding: 18px 20px; margin-bottom: 16px; box-shadow: 0 2px 8px rgba(15,23,42,0.03);
@@ -297,8 +318,8 @@ function renderWizardHtml(token: string): string {
   .tab-name { font-size: 14px; font-weight: 600; color: var(--text-1); }
   .tab-sub { font-size: 12px; color: var(--text-3); margin-top: 2px; }
   .pill {
-    padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600;
-    background: var(--fill); color: var(--text-2);
+    padding: 2px 9px; border-radius: 999px; font-size: 11px; font-weight: 600;
+    background: var(--fill); color: var(--text-2); white-space: nowrap;
   }
   .pill.on { background: var(--ok-bg); color: var(--ok); }
   .guide {
@@ -308,17 +329,16 @@ function renderWizardHtml(token: string): string {
   .guide-title { font-size: 13px; font-weight: 600; }
   .guide ol { margin: 0; padding-left: 18px; font-size: 12.5px; color: var(--text-2); }
   .guide li { margin-bottom: 3px; }
-  .link-btn {
-    font-size: 12px; font-weight: 600; color: var(--accent); text-decoration: none;
-  }
+  .link-btn { font-size: 12px; font-weight: 600; color: var(--accent); text-decoration: none; }
   .link-btn:hover { text-decoration: underline; }
+  .form-row-2 { display: grid; grid-template-columns: 1.4fr 1fr; gap: 12px; }
   .field { margin-bottom: 14px; }
   .field label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 5px; }
-  input[type="text"], input[type="password"], input[type="email"] {
+  input[type="text"], input[type="password"], input[type="email"], select {
     width: 100%; padding: 9px 12px; border-radius: 8px; border: 1px solid var(--border);
-    font-size: 13.5px; outline: none; transition: border-color .15s;
+    font-size: 13.5px; outline: none; transition: border-color .15s; background: #fff;
   }
-  input:focus { border-color: var(--accent); }
+  input:focus, select:focus { border-color: var(--accent); }
   .perm-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
   .perm-item {
     border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; cursor: pointer;
@@ -327,11 +347,13 @@ function renderWizardHtml(token: string): string {
   .perm-item.selected { border-color: var(--accent); background: var(--accent-bg); }
   .perm-title { font-size: 13px; font-weight: 600; }
   .perm-desc { font-size: 11.5px; color: var(--text-2); margin-top: 2px; }
-  .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; align-items: center; }
+  .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; align-items: center; justify-content: space-between; }
+  .actions-left { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
   button.btn {
-    padding: 9px 18px; border-radius: 8px; border: 1px solid var(--border);
+    padding: 9px 16px; border-radius: 8px; border: 1px solid var(--border);
     background: var(--card); font-size: 13px; font-weight: 600; cursor: pointer;
   }
+  button.btn-sm { padding: 5px 10px; font-size: 12px; border-radius: 6px; }
   button.btn-primary { background: var(--primary); color: #fff; border-color: var(--primary); }
   button.btn-primary:hover { background: var(--primary-hover); }
   button.btn-danger { color: var(--danger); border-color: #fecaca; background: var(--danger-bg); }
@@ -340,15 +362,87 @@ function renderWizardHtml(token: string): string {
     padding: 10px 13px; border-radius: 8px; font-size: 13px; margin-bottom: 14px; display: none;
   }
   .msg.error { display: block; background: var(--danger-bg); color: var(--danger); border: 1px solid #fecaca; }
-  .msg.ok { display: block; background: var(--ok-bg); color: var(--ok); border: 1px solid #bbf7d0; }
+  .msg.ok { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; background: var(--ok-bg); color: var(--ok); border: 1px solid #bbf7d0; }
   .prompts-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; }
   .prompt-chip {
     padding: 10px 12px; border-radius: 9px; background: var(--fill); font-size: 12.5px;
     color: var(--text-1); cursor: pointer; border: 1px solid transparent;
   }
   .prompt-chip:hover { border-color: var(--accent); background: var(--accent-bg); }
+
+  /* ── Bound Accounts Modal ─────────────────────────────────────────── */
+  .modal-mask {
+    position: fixed; inset: 0; background: rgba(15, 23, 42, 0.45);
+    backdrop-filter: blur(3px); z-index: 1000;
+    display: none; align-items: center; justify-content: center; padding: 16px;
+  }
+  .modal-mask.open { display: flex; }
+  .modal-dialog {
+    width: 100%; max-width: 780px; max-height: 84vh;
+    background: var(--card); border-radius: 16px; border: 1px solid var(--border);
+    box-shadow: 0 20px 50px rgba(15, 23, 42, 0.18);
+    display: flex; flex-direction: column; overflow: hidden;
+  }
+  .modal-header {
+    padding: 16px 20px; border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  }
+  .modal-title { font-size: 16px; font-weight: 700; margin: 0; }
+  .modal-close {
+    width: 30px; height: 30px; border-radius: 8px; border: none;
+    background: transparent; font-size: 18px; color: var(--text-2); cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  .modal-close:hover { background: var(--fill); color: var(--text-1); }
+  .modal-toolbar {
+    padding: 12px 20px; border-bottom: 1px solid var(--border); background: #fafbfc;
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+  }
+  .filter-pills { display: flex; gap: 6px; flex-wrap: wrap; }
+  .filter-pill {
+    padding: 5px 11px; border-radius: 999px; border: 1px solid var(--border);
+    background: #fff; font-size: 12px; font-weight: 600; color: var(--text-2); cursor: pointer;
+  }
+  .filter-pill.active { background: var(--primary); color: #fff; border-color: var(--primary); }
+  .modal-search { width: 230px; max-width: 100%; padding: 6px 11px !important; font-size: 12.5px !important; }
+  .modal-body { padding: 14px 20px; overflow-y: auto; flex: 1; min-height: 180px; }
+  .acc-list { display: flex; flex-direction: column; gap: 10px; }
+  .acc-row {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 12px 14px; border-radius: 10px; border: 1px solid var(--border); background: #fff;
+  }
+  .acc-row.disabled { opacity: 0.68; background: var(--fill); }
+  .acc-info { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; min-width: 0; }
+  .prov-tag {
+    padding: 2px 8px; border-radius: 6px; font-size: 11px; font-weight: 700; color: #fff;
+  }
+  .prov-163 { background: #d4282d; }
+  .prov-gmail { background: #ea4335; }
+  .prov-outlook { background: #0078d4; }
+  .acc-email { font-size: 13.5px; font-weight: 600; color: var(--text-1); word-break: break-all; }
+  .acc-remark {
+    padding: 1px 7px; border-radius: 5px; font-size: 11.5px; background: var(--fill); color: var(--text-2);
+  }
+  .acc-default {
+    padding: 1px 7px; border-radius: 5px; font-size: 11px; font-weight: 600;
+    background: var(--accent-bg); color: var(--accent);
+  }
+  .acc-controls { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .acc-perm-select {
+    width: auto !important; padding: 4px 8px !important; font-size: 12px !important;
+    border-radius: 6px !important; height: 29px;
+  }
+  .empty-box {
+    text-align: center; padding: 38px 16px; color: var(--text-3); font-size: 13px;
+  }
+  .modal-footer {
+    padding: 12px 20px; border-top: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: var(--text-3);
+  }
+
   @media (max-width: 680px) {
-    .tabs, .perm-grid, .prompts-grid { grid-template-columns: 1fr; }
+    .tabs, .perm-grid, .prompts-grid, .form-row-2 { grid-template-columns: 1fr; }
+    .modal-search { width: 100%; }
   }
 </style>
 </head>
@@ -357,9 +451,15 @@ function renderWizardHtml(token: string): string {
   <div class="hero">
     <div>
       <h1>稳卖邮箱 MCP · 本地安全配置向导</h1>
-      <p>配置完成后立即生效，无需修改 JSON 文件、无需重启浏览器或对话。</p>
+      <p>支持绑定多个个人邮箱，配置后立即生效，无需改 JSON、无需重启对话。</p>
     </div>
-    <span class="badge-vault">🔒 AES-256 本机加密 · 凭证不经过大模型</span>
+    <div class="hero-right">
+      <button class="accounts-trigger" onclick="openAccountsModal('all')">
+        <span>📬 已绑定邮箱</span>
+        <span class="accounts-count" id="headerAccCount">0</span>
+      </button>
+      <span class="badge-vault">🔒 AES-256 本机加密</span>
+    </div>
   </div>
 
   <div class="card">
@@ -374,24 +474,24 @@ function renderWizardHtml(token: string): string {
   <div class="tabs">
     <button class="tab-btn active" id="tab-163" onclick="selectTab('163')">
       <div>
-        <div class="tab-name">网易 163 邮箱</div>
+        <div class="tab-name">添加网易 163 邮箱</div>
         <div class="tab-sub">支持 163 / 126 / yeah.net</div>
       </div>
-      <span class="pill" id="pill-163">未连接</span>
+      <span class="pill" id="pill-163" onclick="onPillClick(event, '163')">未绑定</span>
     </button>
     <button class="tab-btn" id="tab-gmail" onclick="selectTab('gmail')">
       <div>
-        <div class="tab-name">个人 Gmail</div>
+        <div class="tab-name">添加个人 Gmail</div>
         <div class="tab-sub">Google 应用专用密码</div>
       </div>
-      <span class="pill" id="pill-gmail">未连接</span>
+      <span class="pill" id="pill-gmail" onclick="onPillClick(event, 'gmail')">未绑定</span>
     </button>
     <button class="tab-btn" id="tab-outlook" onclick="selectTab('outlook')">
       <div>
-        <div class="tab-name">个人 Outlook</div>
+        <div class="tab-name">添加个人 Outlook</div>
         <div class="tab-sub">微软官方 OAuth 2.0</div>
       </div>
-      <span class="pill" id="pill-outlook">未连接</span>
+      <span class="pill" id="pill-outlook" onclick="onPillClick(event, 'outlook')">未绑定</span>
     </button>
   </div>
 
@@ -403,20 +503,44 @@ function renderWizardHtml(token: string): string {
   <div class="card">
     <div style="font-size:14px;font-weight:700;">💡 连接成功后，回对话框可以直接这样问 AI（点击即可复制）：</div>
     <div class="prompts-grid">
-      <div class="prompt-chip" onclick="copyPrompt(this)">帮我看看收件箱里最近 5 封未读邮件并总结重点</div>
+      <div class="prompt-chip" onclick="copyPrompt(this)">帮我看看默认邮箱收件箱里最近 5 封未读邮件并总结重点</div>
       <div class="prompt-chip" onclick="copyPrompt(this)">搜索发件人或主题包含“报价”的邮件，并下载里面的附件</div>
       <div class="prompt-chip" onclick="copyPrompt(this)">针对最新一封询盘邮件，帮我起草一封礼貌的回复存入草稿箱</div>
-      <div class="prompt-chip" onclick="copyPrompt(this)">列出我当前已连接的全部邮箱和各个文件夹的未读邮件数</div>
+      <div class="prompt-chip" onclick="copyPrompt(this)">列出我当前已绑定的全部邮箱和各个文件夹的未读邮件数</div>
+    </div>
+  </div>
+</div>
+
+<!-- 已绑定邮箱集中管理弹窗 -->
+<div class="modal-mask" id="accountsModalMask" onclick="onMaskClick(event)">
+  <div class="modal-dialog" role="dialog" aria-modal="true">
+    <div class="modal-header">
+      <h3 class="modal-title">📬 已绑定邮箱管理</h3>
+      <button class="modal-close" onclick="closeAccountsModal()" aria-label="关闭">×</button>
+    </div>
+    <div class="modal-toolbar">
+      <div class="filter-pills" id="modalFilterPills"></div>
+      <input class="modal-search" id="modalSearchInput" type="text" placeholder="搜索邮箱地址或备注..." oninput="renderAccountsModalList()" />
+    </div>
+    <div class="modal-body">
+      <div id="modalFeedback" class="msg"></div>
+      <div id="modalAccList" class="acc-list"></div>
+    </div>
+    <div class="modal-footer">
+      <span>提示：绑定多个邮箱时，AI 默认访问标有「默认」的邮箱，也可在对话中直接指定邮箱地址。</span>
+      <button class="btn btn-sm" onclick="closeAccountsModal()">完成</button>
     </div>
   </div>
 </div>
 
 <script>
   const TOKEN = ${JSON.stringify(token)};
-  let currentTab = new URLSearchParams(location.search).get('provider') || '163';
+  const initParams = new URLSearchParams(location.search);
+  let currentTab = initParams.get('provider') || '163';
   if (!['163', 'gmail', 'outlook'].includes(currentTab)) currentTab = '163';
   let state = null;
   let draftPerm = 'read_and_draft';
+  let modalFilter = 'all';
 
   async function api(path, method = 'GET', body) {
     const res = await fetch(path, {
@@ -432,60 +556,88 @@ function renderWizardHtml(token: string): string {
     return json;
   }
 
-  function showMsg(type, text) {
-    const box = document.getElementById('feedbackBox');
-    if (!text) { box.className = 'msg'; box.textContent = ''; return; }
+  function escapeHtml(str) {
+    return String(str).replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+  }
+
+  function showMsg(type, htmlContent, targetId = 'feedbackBox') {
+    const box = document.getElementById(targetId);
+    if (!htmlContent) { box.className = 'msg'; box.innerHTML = ''; return; }
     box.className = 'msg ' + type;
-    box.textContent = text;
+    box.innerHTML = htmlContent;
   }
 
   function selectTab(tab) {
     currentTab = tab;
     showMsg('', '');
-    if (state && state.providers[tab]) {
-      draftPerm = state.providers[tab].permissionMode || 'read_and_draft';
-    }
     render();
+  }
+
+  function onPillClick(e, provider) {
+    if (state && state.providerCounts[provider] > 0) {
+      e.stopPropagation();
+      openAccountsModal(provider);
+    }
   }
 
   function setPerm(mode) {
     draftPerm = mode;
-    renderPanel();
+    const items = document.querySelectorAll('#panelBody .perm-item');
+    items.forEach((el, idx) => {
+      const active = (idx === 0 && mode === 'read_and_draft') || (idx === 1 && mode === 'allow_send');
+      el.classList.toggle('selected', active);
+      const radio = el.querySelector('input[type="radio"]');
+      if (radio) radio.checked = active;
+    });
   }
 
   async function loadStatus() {
     const res = await api('/api/status');
     state = res.data;
     document.getElementById('proxyInput').value = state.proxyUrl || '';
-    document.getElementById('configDirHint').textContent = '本地加密凭据目录：' + state.configDir;
-    draftPerm = state.providers[currentTab]?.permissionMode || 'read_and_draft';
+    document.getElementById('configDirHint').textContent = '本地加密凭据目录：' + (state.configDirDisplay || state.configDir);
     render();
+    if (initParams.get('modal') === 'accounts') {
+      initParams.delete('modal');
+      openAccountsModal('all');
+    }
+  }
+
+  function renderHeaderAndTabs() {
+    if (!state) return;
+    const countBadge = document.getElementById('headerAccCount');
+    countBadge.textContent = String(state.totalConnected || 0);
+    countBadge.classList.toggle('has', (state.totalConnected || 0) > 0);
+
+    for (const id of ['163', 'gmail', 'outlook']) {
+      document.getElementById('tab-' + id).classList.toggle('active', currentTab === id);
+      const cnt = state.providerCounts?.[id] || 0;
+      const pill = document.getElementById('pill-' + id);
+      if (cnt > 0) {
+        pill.textContent = '已绑 ' + cnt;
+        pill.className = 'pill on';
+        pill.title = '点击查看管理已绑定的邮箱';
+      } else {
+        pill.textContent = '未绑定';
+        pill.className = 'pill';
+        pill.title = '';
+      }
+    }
   }
 
   function render() {
     if (!state) return;
-    for (const id of ['163', 'gmail', 'outlook']) {
-      document.getElementById('tab-' + id).classList.toggle('active', currentTab === id);
-      const p = state.providers[id];
-      const pill = document.getElementById('pill-' + id);
-      if (p.connected && p.enabled) {
-        pill.textContent = '已连接';
-        pill.className = 'pill on';
-      } else if (p.connected && !p.enabled) {
-        pill.textContent = '已停用';
-        pill.className = 'pill';
-      } else {
-        pill.textContent = '未连接';
-        pill.className = 'pill';
-      }
-    }
+    renderHeaderAndTabs();
     renderPanel();
+    if (document.getElementById('accountsModalMask').classList.contains('open')) {
+      renderAccountsModalList();
+    }
   }
 
   function renderPermSelector() {
     return \`
       <div class="field">
-        <label>Agent 邮箱操作权限</label>
+        <label>新绑定邮箱默认操作权限（绑定后也可在右上角「已绑定邮箱」弹窗随时修改）</label>
         <div class="perm-grid">
           <div class="perm-item \${draftPerm === 'read_and_draft' ? 'selected' : ''}" onclick="setPerm('read_and_draft')">
             <input type="radio" \${draftPerm === 'read_and_draft' ? 'checked' : ''} />
@@ -506,32 +658,17 @@ function renderWizardHtml(token: string): string {
     \`;
   }
 
-  function renderConnectedBar(p) {
-    if (!p.connected) return '';
-    return \`
-      <div class="msg ok" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
-        <span>✅ 当前已绑定：<strong>\${escapeHtml(p.email || '')}</strong>（\${p.permissionMode === 'allow_send' ? '允许直接发信' : '仅读取与草稿'}\${p.enabled ? '' : ' · 已停用'}）</span>
-        <span style="display:flex;gap:8px;">
-          <button class="btn" onclick="testConn('\${p.provider}')">测试连接</button>
-          <button class="btn" onclick="savePermOnly('\${p.provider}')">更新权限</button>
-          <button class="btn" onclick="toggleConn('\${p.provider}', \${!p.enabled})">\${p.enabled ? '暂时停用' : '重新启用'}</button>
-          <button class="btn btn-danger" onclick="disconnectConn('\${p.provider}')">断开移除</button>
-        </span>
-      </div>
-    \`;
-  }
-
-  function escapeHtml(str) {
-    return String(str).replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+  function renderManageLinkIfAny(provider) {
+    const cnt = state?.providerCounts?.[provider] || 0;
+    if (cnt === 0) return '<span></span>';
+    return \`<button class="btn" type="button" onclick="openAccountsModal('\${provider}')">查看已绑定的 \${cnt} 个账号</button>\`;
   }
 
   function renderPanel() {
-    const p = state.providers[currentTab];
     const root = document.getElementById('panelBody');
 
     if (currentTab === '163') {
       root.innerHTML = \`
-        \${renderConnectedBar(p)}
         <div class="guide">
           <div class="guide-top">
             <span class="guide-title">📖 网易 163 / 126 / yeah.net 授权码获取步骤（内置 RFC 2971 免拦截握手）</span>
@@ -540,20 +677,29 @@ function renderWizardHtml(token: string): string {
           <ol>
             <li>登录网页版邮箱，点击顶部 <strong>「设置 → POP3/SMTP/IMAP」</strong>。</li>
             <li>找到 <strong>「IMAP/SMTP 服务」</strong> 点击开启，按提示生成 16 位 <strong>「新增授权密码」</strong>。</li>
-            <li>将邮箱地址与 16 位客户端授权码填入下方（注意：不是网页登录密码）。</li>
+            <li>将邮箱地址与 16 位客户端授权码填入下方即可（支持连续添加多个网易邮箱账号）。</li>
           </ol>
         </div>
-        <div class="field">
-          <label>个人邮箱地址</label>
-          <input id="emailInput" type="email" value="\${escapeHtml(p.email || '')}" placeholder="yourname@163.com（支持 @163.com / @126.com / @yeah.net）" />
+        <div class="form-row-2">
+          <div class="field">
+            <label>个人邮箱地址</label>
+            <input id="emailInput" type="email" placeholder="yourname@163.com（支持 163 / 126 / yeah.net）" />
+          </div>
+          <div class="field">
+            <label>备注名称（可选，多邮箱易区分）</label>
+            <input id="remarkInput" type="text" placeholder="例如：主邮箱 / 供应商采购号" />
+          </div>
         </div>
         <div class="field">
           <label>16 位客户端授权码</label>
-          <input id="codeInput" type="password" placeholder="\${p.connected ? '如需更换授权码请重新输入' : '请输入 16 位网易客户端授权码'}" />
+          <input id="codeInput" type="password" placeholder="请输入 16 位网易客户端授权码（非网页登录密码）" />
         </div>
         \${renderPermSelector()}
         <div class="actions">
-          <button class="btn btn-primary" id="submitBtn" onclick="submitImap('163')">验证并连接 163 邮箱</button>
+          <div class="actions-left">
+            <button class="btn btn-primary" id="submitBtn" onclick="submitImap('163')">验证并添加 163 邮箱</button>
+          </div>
+          \${renderManageLinkIfAny('163')}
         </div>
       \`;
       return;
@@ -561,7 +707,6 @@ function renderWizardHtml(token: string): string {
 
     if (currentTab === 'gmail') {
       root.innerHTML = \`
-        \${renderConnectedBar(p)}
         <div class="guide">
           <div class="guide-top">
             <span class="guide-title">📖 个人 Gmail 应用专用密码获取步骤（长期有效，无 7 天掉线限制）</span>
@@ -570,27 +715,35 @@ function renderWizardHtml(token: string): string {
           <ol>
             <li>确认您的个人 Google 账号已开启 <strong>「两步验证（2-Step Verification）」</strong>。</li>
             <li>点击右上角链接进入「应用专用密码」，输入名称（如 <code>wenmai</code>）点创建，复制 16 位密码。</li>
-            <li>国内网络环境请先在上方保存本机代理地址（如 <code>http://127.0.0.1:7890</code>），再点击下方验证连接。</li>
+            <li>国内网络环境请先在上方保存本机代理地址（如 <code>http://127.0.0.1:7890</code>），再点击下方验证添加。</li>
           </ol>
         </div>
-        <div class="field">
-          <label>个人 Gmail 地址</label>
-          <input id="emailInput" type="email" value="\${escapeHtml(p.email || '')}" placeholder="yourname@gmail.com" />
+        <div class="form-row-2">
+          <div class="field">
+            <label>个人 Gmail 地址</label>
+            <input id="emailInput" type="email" placeholder="yourname@gmail.com" />
+          </div>
+          <div class="field">
+            <label>备注名称（可选，多店铺易区分）</label>
+            <input id="remarkInput" type="text" placeholder="例如：美区店铺A / 客服邮箱" />
+          </div>
         </div>
         <div class="field">
           <label>16 位 Google 应用专用密码</label>
-          <input id="codeInput" type="password" placeholder="\${p.connected ? '如需更换应用专用密码请重新输入' : '请输入 16 位 Google 应用专用密码（含空格也可自动识别）'}" />
+          <input id="codeInput" type="password" placeholder="请输入 16 位 Google 应用专用密码（含空格也可自动识别）" />
         </div>
         \${renderPermSelector()}
         <div class="actions">
-          <button class="btn btn-primary" id="submitBtn" onclick="submitImap('gmail')">验证并连接 Gmail</button>
+          <div class="actions-left">
+            <button class="btn btn-primary" id="submitBtn" onclick="submitImap('gmail')">验证并添加 Gmail</button>
+          </div>
+          \${renderManageLinkIfAny('gmail')}
         </div>
       \`;
       return;
     }
 
     root.innerHTML = \`
-      \${renderConnectedBar(p)}
       <div class="guide">
         <div class="guide-top">
           <span class="guide-title">📖 个人 Outlook / Hotmail 官方 OAuth 2.0 授权步骤</span>
@@ -598,22 +751,119 @@ function renderWizardHtml(token: string): string {
         </div>
         <ol>
           <li>微软已彻底停用个人 Outlook 密码直连 IMAP，必须使用微软官方 OAuth 2.0 授权。</li>
-          <li>在 Azure「应用注册 → 新注册」创建支持 <strong>「个人 Microsoft 账号」</strong> 的应用，平台选 <strong>「移动和桌面应用程序」</strong> 并勾选/填入回调地址 <code>http://localhost</code>，复制 <strong>Application (client) ID</strong>。</li>
-          <li>填入下方 Client ID 并点击「前往浏览器授权」，登录 <code>@outlook.com</code> / <code>@hotmail.com</code> 点允许即可自动完成绑定。</li>
+          <li>在 Azure「应用注册 → 新注册」创建支持 <strong>「个人 Microsoft 账号」</strong> 的应用，平台选 <strong>「移动和桌面应用程序」</strong> 并添加回调地址 <code>http://localhost</code>，复制 <strong>Application (client) ID</strong>。</li>
+          <li>填入下方 Client ID 并点击「前往浏览器添加 Outlook」，登录 <code>@outlook.com</code> / <code>@hotmail.com</code> 点允许即可自动绑定。</li>
         </ol>
       </div>
-      <div class="field">
-        <label>应用程序（客户端）ID (Application Client ID)</label>
-        <input id="clientIdInput" type="text" value="\${escapeHtml(p.oauthClientId || '')}" placeholder="例如 00000000-0000-0000-0000-000000000000（公开客户端 PKCE，无需密钥）" />
+      <div class="form-row-2">
+        <div class="field">
+          <label>应用程序（客户端）ID (Application Client ID)</label>
+          <input id="clientIdInput" type="text" value="\${escapeHtml(state.defaultOutlookClientId || '')}" placeholder="00000000-0000-0000-0000-000000000000" />
+        </div>
+        <div class="field">
+          <label>备注名称（可选）</label>
+          <input id="remarkInput" type="text" placeholder="例如：欧洲站买家邮箱" />
+        </div>
       </div>
       \${renderPermSelector()}
-      \${p.authorizationUrl ? \`<div class="msg ok" style="display:block;">等待浏览器完成微软登录，若未弹出请 <a href="\${escapeHtml(p.authorizationUrl)}" target="_blank" rel="noreferrer">点击此处打开微软授权页 ↗</a>（授权完成后点击下方刷新状态）。</div>\` : ''}
+      \${state.outlookAuthorizationUrl ? \`<div class="msg ok" style="display:block;">等待浏览器完成微软登录，若未弹出请 <a href="\${escapeHtml(state.outlookAuthorizationUrl)}" target="_blank" rel="noreferrer">点击此处打开微软授权页 ↗</a></div>\` : ''}
       <div class="actions">
-        <button class="btn btn-primary" id="submitBtn" onclick="submitOutlook()">前往浏览器授权 Outlook</button>
-        <button class="btn" onclick="loadStatus()">刷新授权状态</button>
+        <div class="actions-left">
+          <button class="btn btn-primary" id="submitBtn" onclick="submitOutlook()">前往浏览器添加 Outlook</button>
+          <button class="btn" onclick="loadStatus()">刷新状态</button>
+        </div>
+        \${renderManageLinkIfAny('outlook')}
       </div>
     \`;
   }
+
+  /* ── Modal Logic ─────────────────────────────────────────────────── */
+
+  function openAccountsModal(filter = 'all') {
+    modalFilter = filter;
+    showMsg('', '', 'modalFeedback');
+    document.getElementById('modalSearchInput').value = '';
+    document.getElementById('accountsModalMask').classList.add('open');
+    renderAccountsModalList();
+  }
+
+  function closeAccountsModal() {
+    document.getElementById('accountsModalMask').classList.remove('open');
+  }
+
+  function onMaskClick(e) {
+    if (e.target.id === 'accountsModalMask') closeAccountsModal();
+  }
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeAccountsModal();
+  });
+
+  function setModalFilter(f) {
+    modalFilter = f;
+    renderAccountsModalList();
+  }
+
+  function renderAccountsModalList() {
+    if (!state) return;
+    const all = state.accounts || [];
+    const c163 = state.providerCounts?.['163'] || 0;
+    const cGmail = state.providerCounts?.gmail || 0;
+    const cOutlook = state.providerCounts?.outlook || 0;
+
+    const filters = [
+      ['all', '全部 (' + all.length + ')'],
+      ['163', '网易 163 (' + c163 + ')'],
+      ['gmail', 'Gmail (' + cGmail + ')'],
+      ['outlook', 'Outlook (' + cOutlook + ')'],
+    ];
+    document.getElementById('modalFilterPills').innerHTML = filters
+      .map(([k, label]) => \`<button class="filter-pill \${modalFilter === k ? 'active' : ''}" onclick="setModalFilter('\${k}')">\${label}</button>\`)
+      .join('');
+
+    const q = (document.getElementById('modalSearchInput').value || '').trim().toLowerCase();
+    const filtered = all.filter((acc) => {
+      if (modalFilter !== 'all' && acc.provider !== modalFilter) return false;
+      if (q && !acc.email.toLowerCase().includes(q) && !(acc.displayName || '').toLowerCase().includes(q)) {
+        return false;
+      }
+      return true;
+    });
+
+    const listEl = document.getElementById('modalAccList');
+    if (filtered.length === 0) {
+      listEl.innerHTML = \`<div class="empty-box">\${all.length === 0 ? '暂未绑定任何邮箱，关闭弹窗后在下方表单添加即可。' : '没有匹配筛选条件的已绑定邮箱。'}</div>\`;
+      return;
+    }
+
+    const provLabels = { '163': '163', gmail: 'Gmail', outlook: 'Outlook' };
+    listEl.innerHTML = filtered.map((acc) => {
+      const idAttr = escapeHtml(acc.id);
+      return \`
+        <div class="acc-row \${acc.enabled ? '' : 'disabled'}">
+          <div class="acc-info">
+            <span class="prov-tag prov-\${acc.provider}">\${provLabels[acc.provider] || acc.provider}</span>
+            <span class="acc-email">\${escapeHtml(acc.email)}</span>
+            \${acc.displayName ? \`<span class="acc-remark">\${escapeHtml(acc.displayName)}</span>\` : ''}
+            \${acc.isDefault ? \`<span class="acc-default">默认</span>\` : ''}
+            \${!acc.enabled ? \`<span class="acc-remark">已停用</span>\` : ''}
+          </div>
+          <div class="acc-controls">
+            <select class="acc-perm-select" onchange="changeAccPerm('\${idAttr}', this.value)">
+              <option value="read_and_draft" \${acc.permissionMode === 'read_and_draft' ? 'selected' : ''}>仅读取与草稿</option>
+              <option value="allow_send" \${acc.permissionMode === 'allow_send' ? 'selected' : ''}>允许直接发信</option>
+            </select>
+            \${!acc.isDefault ? \`<button class="btn btn-sm" onclick="makeAccDefault('\${idAttr}')">设为默认</button>\` : ''}
+            <button class="btn btn-sm" onclick="testConn('\${idAttr}')">测试</button>
+            <button class="btn btn-sm" onclick="toggleConn('\${idAttr}', \${!acc.enabled})">\${acc.enabled ? '停用' : '启用'}</button>
+            <button class="btn btn-sm btn-danger" onclick="disconnectConn('\${idAttr}', '\${escapeHtml(acc.email)}')">移除</button>
+          </div>
+        </div>
+      \`;
+    }).join('');
+  }
+
+  /* ── API Actions ─────────────────────────────────────────────────── */
 
   async function saveProxy() {
     const btn = document.getElementById('saveProxyBtn');
@@ -622,9 +872,9 @@ function renderWizardHtml(token: string): string {
       const proxyUrl = document.getElementById('proxyInput').value.trim();
       const res = await api('/api/proxy', 'POST', { proxyUrl });
       state = res.data;
-      showMsg('ok', proxyUrl ? '已保存网络代理：' + proxyUrl : '已清除网络代理配置（直连模式）');
+      showMsg('ok', \`<span>\${proxyUrl ? '✅ 已保存网络代理：' + escapeHtml(proxyUrl) : '✅ 已清除网络代理配置（直连模式）'}</span>\`);
     } catch (e) {
-      showMsg('error', e.message);
+      showMsg('error', escapeHtml(e.message));
     } finally {
       btn.disabled = false;
     }
@@ -633,6 +883,7 @@ function renderWizardHtml(token: string): string {
   async function submitImap(provider) {
     const email = document.getElementById('emailInput').value.trim();
     const authCode = document.getElementById('codeInput').value.trim();
+    const displayName = (document.getElementById('remarkInput')?.value || '').trim();
     const btn = document.getElementById('submitBtn');
     btn.disabled = true;
     btn.textContent = '正在验证 IMAPS / SMTPS 连接...';
@@ -642,27 +893,39 @@ function renderWizardHtml(token: string): string {
         provider,
         email,
         authCode,
+        displayName,
         permissionMode: draftPerm,
       });
       state = res.data;
-      render();
-      showMsg('ok', '🎉 连接验证成功！凭证已加密保存在本机，现在可以直接回到对话中使用该邮箱了。');
+      renderHeaderAndTabs();
+      document.getElementById('emailInput').value = '';
+      document.getElementById('codeInput').value = '';
+      if (document.getElementById('remarkInput')) document.getElementById('remarkInput').value = '';
+      renderPanel();
+      showMsg(
+        'ok',
+        \`<span>🎉 已验证并绑定 <strong>\${escapeHtml(email)}</strong>！现在可回对话使用，或继续添加下一个邮箱。</span>
+         <button class="btn btn-sm" onclick="openAccountsModal('all')">管理已绑邮箱 (\${state.totalConnected})</button>\`
+      );
     } catch (e) {
-      showMsg('error', '连接验证失败：' + e.message);
+      showMsg('error', '连接验证失败：' + escapeHtml(e.message));
     } finally {
       btn.disabled = false;
-      btn.textContent = provider === '163' ? '验证并连接 163 邮箱' : '验证并连接 Gmail';
+      btn.textContent = provider === '163' ? '验证并添加 163 邮箱' : '验证并添加 Gmail';
     }
   }
 
   async function submitOutlook() {
     const clientId = document.getElementById('clientIdInput').value.trim();
+    const displayName = (document.getElementById('remarkInput')?.value || '').trim();
     const btn = document.getElementById('submitBtn');
+    const prevCount = state?.providerCounts?.outlook || 0;
     btn.disabled = true;
     showMsg('', '');
     try {
       const res = await api('/api/outlook-start', 'POST', {
         clientId,
+        displayName,
         permissionMode: draftPerm,
       });
       state = res.data;
@@ -673,73 +936,88 @@ function renderWizardHtml(token: string): string {
       const poll = setInterval(async () => {
         const latest = await api('/api/status');
         state = latest.data;
-        if (state.providers.outlook.connected) {
+        if (!state.outlookAwaitingAuth && (state.providerCounts?.outlook || 0) >= prevCount && state.totalConnected > 0) {
           clearInterval(poll);
           render();
-          showMsg('ok', '🎉 Outlook 授权绑定成功！现在可以回到对话中使用 Outlook 邮箱了。');
+          showMsg(
+            'ok',
+            \`<span>🎉 Outlook 账号授权绑定成功！</span>
+             <button class="btn btn-sm" onclick="openAccountsModal('outlook')">查看已绑邮箱 (\${state.totalConnected})</button>\`
+          );
         }
       }, 2000);
       setTimeout(() => clearInterval(poll), 180000);
     } catch (e) {
-      showMsg('error', e.message);
+      showMsg('error', escapeHtml(e.message));
     } finally {
       btn.disabled = false;
     }
   }
 
-  async function savePermOnly(provider) {
+  async function changeAccPerm(accountId, permissionMode) {
     try {
-      const res = await api('/api/permission', 'POST', { provider, permissionMode: draftPerm });
+      const res = await api('/api/permission', 'POST', { accountId, permissionMode });
       state = res.data;
       render();
-      showMsg('ok', '已更新 Agent 邮箱操作权限。');
+      showMsg('ok', '<span>✅ 已更新该邮箱的发信权限。</span>', 'modalFeedback');
     } catch (e) {
-      showMsg('error', e.message);
+      showMsg('error', escapeHtml(e.message), 'modalFeedback');
     }
   }
 
-  async function testConn(provider) {
-    showMsg('ok', '正在测试服务器连接...');
+  async function makeAccDefault(accountId) {
     try {
-      const res = await api('/api/test', 'POST', { provider });
+      const res = await api('/api/default', 'POST', { accountId });
       state = res.data;
       render();
-      showMsg('ok', '✅ 邮箱服务器连接测试正常！');
+      showMsg('ok', '<span>✅ 已设为默认邮箱。</span>', 'modalFeedback');
     } catch (e) {
-      showMsg('error', '测试失败：' + e.message);
+      showMsg('error', escapeHtml(e.message), 'modalFeedback');
     }
   }
 
-  async function toggleConn(provider, enabled) {
+  async function testConn(accountId) {
+    showMsg('ok', '<span>⏳ 正在测试该邮箱连接...</span>', 'modalFeedback');
     try {
-      const res = await api('/api/toggle', 'POST', { provider, enabled });
+      const res = await api('/api/test', 'POST', { accountId });
       state = res.data;
       render();
-      showMsg('ok', enabled ? '已重新启用该邮箱。' : '已暂时停用该邮箱。');
+      showMsg('ok', '<span>✅ 邮箱连接测试正常！</span>', 'modalFeedback');
     } catch (e) {
-      showMsg('error', e.message);
+      showMsg('error', '测试失败：' + escapeHtml(e.message), 'modalFeedback');
     }
   }
 
-  async function disconnectConn(provider) {
-    if (!confirm('确认从本机断开并移除该邮箱的本地加密凭证吗？')) return;
+  async function toggleConn(accountId, enabled) {
     try {
-      const res = await api('/api/disconnect', 'POST', { provider });
+      const res = await api('/api/toggle', 'POST', { accountId, enabled });
       state = res.data;
       render();
-      showMsg('ok', '已断开并清除本地加密凭证。');
+      showMsg('ok', \`<span>\${enabled ? '✅ 已启用该邮箱。' : '⏸️ 已停用该邮箱。'}</span>\`, 'modalFeedback');
     } catch (e) {
-      showMsg('error', e.message);
+      showMsg('error', escapeHtml(e.message), 'modalFeedback');
+    }
+  }
+
+  async function disconnectConn(accountId, emailLabel) {
+    if (!confirm('确认从本机移除邮箱 ' + emailLabel + ' 的加密凭证吗？')) return;
+    try {
+      const res = await api('/api/disconnect', 'POST', { accountId });
+      state = res.data;
+      render();
+      showMsg('ok', '<span>🗑️ 已移除邮箱 ' + escapeHtml(emailLabel) + '。</span>', 'modalFeedback');
+    } catch (e) {
+      showMsg('error', escapeHtml(e.message), 'modalFeedback');
     }
   }
 
   function copyPrompt(el) {
     navigator.clipboard.writeText(el.textContent.trim()).then(() => {
-      showMsg('ok', '已复制提问示例：「' + el.textContent.trim() + '」，回对话框粘贴发送即可！');
+      showMsg('ok', '<span>✅ 已复制提问示例：「' + escapeHtml(el.textContent.trim()) + '」，回对话框粘贴发送即可！</span>');
     });
   }
 
-  loadStatus().catch((e) => showMsg('error', e.message));
+  loadStatus().catch((e) => showMsg('error', escapeHtml(e.message)));
 </script>
 </body>
 </html>`;

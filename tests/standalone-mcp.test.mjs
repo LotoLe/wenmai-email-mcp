@@ -127,11 +127,13 @@ test('standalone bundle boots with zero node_modules and exposes tools, prompts,
     const unauthRes = await fetch(`http://127.0.0.1:${parsedUrl.port}/`);
     assert.equal(unauthRes.status, 401);
 
-    // Valid token renders the Chinese onboarding wizard HTML
+    // Valid token renders the Chinese onboarding wizard HTML with Bound Accounts Modal
     const htmlRes = await fetch(wizardJson.wizardUrl);
     assert.equal(htmlRes.status, 200);
     const html = await htmlRes.text();
     assert.match(html, /稳卖邮箱 MCP · 本地安全配置向导/);
+    assert.match(html, /已绑定邮箱管理/);
+    assert.match(html, /accountsModalMask/);
 
     // Saving proxy via wizard API encrypts state in vault.enc.json
     const proxySaveRes = await fetch(`http://127.0.0.1:${parsedUrl.port}/api/proxy`, {

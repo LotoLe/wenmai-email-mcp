@@ -1,6 +1,6 @@
 {
   "name": "wenmai-email-mcp",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "稳卖邮箱 MCP 连接器（支持网易 163/126/yeah、Gmail、Outlook 个人邮箱，内置本地可视化引导配置向导与 RFC 2971 安全握手）",
   "license": "Apache-2.0",
   "repository": {

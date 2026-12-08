@@ -19,11 +19,13 @@ export type EmailConnectorErrorCode =
   | 'UNKNOWN';
 
 export type ImapSmtpStoredCredential = {
+  id?: string;
   kind: 'imap_smtp';
   provider: '163' | 'gmail';
   email: string;
   authCode: string;
   displayName?: string;
+  isDefault?: boolean;
   imapHost: string;
   imapPort: number;
   smtpHost: string;
@@ -36,10 +38,12 @@ export type ImapSmtpStoredCredential = {
 };
 
 export type OutlookStoredCredential = {
+  id?: string;
   kind: 'outlook_oauth';
   provider: 'outlook';
   email?: string;
   displayName?: string;
+  isDefault?: boolean;
   clientId?: string;
   accessToken?: string;
   refreshToken?: string;
@@ -54,9 +58,13 @@ export type OutlookStoredCredential = {
 export type StoredEmailProviderCredential = ImapSmtpStoredCredential | OutlookStoredCredential;
 
 export type StoredStandaloneVaultPayload = {
-  version: 1;
+  version: 1 | 2;
   proxyUrl?: string;
-  providers: Partial<Record<EmailConnectorProviderId, StoredEmailProviderCredential>>;
+  defaultOutlookClientId?: string;
+  /** v2 multi-account list allowing unlimited 163 / Gmail / Outlook mailboxes. */
+  accounts?: StoredEmailProviderCredential[];
+  /** Legacy v1 single-account-per-provider map; automatically migrated on read. */
+  providers?: Partial<Record<EmailConnectorProviderId, StoredEmailProviderCredential>>;
 };
 
 export type EmailFolderItem = {
@@ -69,6 +77,8 @@ export type EmailFolderItem = {
 
 export type EmailMessageSummary = {
   id: string;
+  accountId?: string;
+  accountEmail?: string;
   provider: EmailConnectorProviderId;
   folder: string;
   subject: string;
