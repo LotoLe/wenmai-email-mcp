@@ -7,6 +7,7 @@
 import { execFile } from 'node:child_process';
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID, scryptSync } from 'node:crypto';
 import { existsSync, promises as fs } from 'node:fs';
+import * as net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -47,6 +48,11 @@ import {
   type StoredEmailProviderCredential,
   type StoredStandaloneVaultPayload,
 } from './types';
+import {
+  parseBatchEmailUpload,
+  type BatchParseError,
+  type ParsedBatchEmailRow,
+} from './tableImport';
 
 export const EMAIL_PROVIDER_IDS: readonly EmailConnectorProviderId[] = ['outlook', '163', 'gmail'] as const;
 
@@ -76,6 +82,8 @@ export type StandaloneManagerStatus = {
   configDir: string;
   configDirDisplay: string;
   proxyUrl?: string;
+  manualProxyUrl?: string;
+  detectedSystemProxy?: string;
   defaultOutlookClientId?: string;
   outlookAwaitingAuth: boolean;
   outlookAuthorizationUrl?: string;
@@ -83,6 +91,124 @@ export type StandaloneManagerStatus = {
   providerCounts: Record<EmailConnectorProviderId, number>;
   accounts: AccountPublicStatus[];
 };
+
+const SYSTEM_PROXY_CACHE_TTL_MS = 15_000;
+let cachedSystemProxy: { value: string | undefined; expiresAt: number } | null = null;
+
+function parseMacScutilProxy(output: string): string | undefined {
+  const readVal = (key: string): string | undefined => {
+    const match = output.match(new RegExp(`^\\s*${key}\\s*:\\s*(.+)$`, 'm'));
+    return match?.[1]?.trim();
+  };
+  if (readVal('HTTPSEnable') === '1') {
+    const host = readVal('HTTPSProxy');
+    const port = readVal('HTTPSPort');
+    if (host && port) return `http://${host}:${port}`;
+  }
+  if (readVal('HTTPEnable') === '1') {
+    const host = readVal('HTTPProxy');
+    const port = readVal('HTTPPort');
+    if (host && port) return `http://${host}:${port}`;
+  }
+  if (readVal('SOCKSEnable') === '1') {
+    const host = readVal('SOCKSProxy');
+    const port = readVal('SOCKSPort');
+    if (host && port) return `socks5://${host}:${port}`;
+  }
+  return undefined;
+}
+
+function parseWindowsRegProxy(output: string): string | undefined {
+  const enabledMatch = output.match(/ProxyEnable\s+REG_DWORD\s+0x([0-9a-fA-F]+)/i);
+  if (!enabledMatch || parseInt(enabledMatch[1], 16) !== 1) return undefined;
+  const serverMatch = output.match(/ProxyServer\s+REG_SZ\s+(.+)/i);
+  const raw = serverMatch?.[1]?.trim();
+  if (!raw) return undefined;
+  if (raw.includes('=')) {
+    const entries = Object.fromEntries(
+      raw
+        .split(';')
+        .map((part) => part.trim())
+        .filter(Boolean)
+        .map((part) => {
+          const idx = part.indexOf('=');
+          return idx > 0 ? [part.slice(0, idx).toLowerCase(), part.slice(idx + 1).trim()] : ['', ''];
+        })
+    );
+    const chosen = entries.https || entries.http || entries.socks;
+    if (!chosen) return undefined;
+    if (/^[a-z0-9+.-]+:\/\//i.test(chosen)) return chosen;
+    return entries.https || entries.http ? `http://${chosen}` : `socks5://${chosen}`;
+  }
+  return /^[a-z0-9+.-]+:\/\//i.test(raw) ? raw : `http://${raw}`;
+}
+
+const COMMON_LOCAL_PROXY_PROBES: ReadonlyArray<{ port: number; protocol: 'http' | 'socks5' }> = [
+  { port: 7890, protocol: 'http' },
+  { port: 7897, protocol: 'http' },
+  { port: 10809, protocol: 'http' },
+  { port: 7891, protocol: 'socks5' },
+  { port: 10808, protocol: 'socks5' },
+];
+
+function probeLoopbackPort(port: number, timeoutMs = 180): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = net.createConnection({ host: '127.0.0.1', port });
+    let settled = false;
+    const finish = (ok: boolean): void => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      resolve(ok);
+    };
+    socket.setTimeout(timeoutMs);
+    socket.once('connect', () => finish(true));
+    socket.once('timeout', () => finish(false));
+    socket.once('error', () => finish(false));
+  });
+}
+
+async function detectCommonLocalProxyPort(): Promise<string | undefined> {
+  const results = await Promise.all(
+    COMMON_LOCAL_PROXY_PROBES.map(async (item) => ((await probeLoopbackPort(item.port)) ? item : null))
+  );
+  const hit = results.find((item) => item !== null);
+  return hit ? `${hit.protocol}://127.0.0.1:${hit.port}` : undefined;
+}
+
+/** Detect active OS system proxy or common local proxy ports (Clash / v2rayN) for zero-config Gmail access. */
+export async function detectSystemProxyUrl(): Promise<string | undefined> {
+  const now = Date.now();
+  if (cachedSystemProxy && cachedSystemProxy.expiresAt > now) {
+    return cachedSystemProxy.value;
+  }
+
+  const runCmd = (cmd: string, args: string[]): Promise<string> =>
+    new Promise((resolve) => {
+      execFile(cmd, args, { timeout: 1500, encoding: 'utf8', windowsHide: true }, (err, stdout) => {
+        resolve(err ? '' : String(stdout ?? ''));
+      });
+    });
+
+  let detected: string | undefined;
+  if (process.platform === 'darwin') {
+    const out = await runCmd('/usr/sbin/scutil', ['--proxy']);
+    detected = parseMacScutilProxy(out);
+  } else if (process.platform === 'win32') {
+    const out = await runCmd('reg', [
+      'query',
+      'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings',
+    ]);
+    detected = parseWindowsRegProxy(out);
+  }
+
+  if (!detected) {
+    detected = await detectCommonLocalProxyPort();
+  }
+
+  cachedSystemProxy = { value: detected, expiresAt: now + SYSTEM_PROXY_CACHE_TTL_MS };
+  return detected;
+}
 
 export function makeAccountId(provider: EmailConnectorProviderId, email: string): string {
   return `${provider}:${email.trim().toLowerCase()}`;
@@ -400,14 +526,16 @@ export class StandaloneEmailManager {
     }
 
     const defaultOutlookClientId = vault.defaultOutlookClientId || this.env.OUTLOOK_CLIENT_ID?.trim() || undefined;
-    const proxyUrl =
-      vault.proxyUrl?.trim() ||
+    const manualProxyUrl = vault.proxyUrl?.trim() || undefined;
+    const envProxyUrl =
       this.env.EMAIL_PROXY_URL?.trim() ||
       this.env.HTTPS_PROXY?.trim() ||
       this.env.https_proxy?.trim() ||
       this.env.ALL_PROXY?.trim() ||
       this.env.HTTP_PROXY?.trim() ||
       undefined;
+    const detectedSystemProxy = await detectSystemProxyUrl();
+    const proxyUrl = manualProxyUrl || envProxyUrl || detectedSystemProxy;
 
     if (proxyUrl && !/^socks/i.test(proxyUrl)) {
       process.env.HTTPS_PROXY = proxyUrl;
@@ -420,11 +548,12 @@ export class StandaloneEmailManager {
       (accounts.find((a) => a.enabled) ?? accounts[0]).isDefault = true;
     }
 
-    return { proxyUrl, defaultOutlookClientId, accounts };
+    return { proxyUrl, manualProxyUrl, detectedSystemProxy, defaultOutlookClientId, accounts };
   }
 
   async getPublicStatus(): Promise<StandaloneManagerStatus> {
-    const { proxyUrl, defaultOutlookClientId, accounts } = await this.getMergedState();
+    const { proxyUrl, manualProxyUrl, detectedSystemProxy, defaultOutlookClientId, accounts } =
+      await this.getMergedState();
     const providerCounts: Record<EmailConnectorProviderId, number> = {
       '163': 0,
       gmail: 0,
@@ -469,6 +598,8 @@ export class StandaloneEmailManager {
       configDir: this.configDir,
       configDirDisplay: formatDisplayDir(this.configDir),
       proxyUrl,
+      manualProxyUrl,
+      detectedSystemProxy,
       defaultOutlookClientId,
       outlookAwaitingAuth: Boolean(this.activeOutlookUrl),
       outlookAuthorizationUrl: this.activeOutlookUrl,
@@ -749,6 +880,155 @@ export class StandaloneEmailManager {
       );
     });
     return this.getPublicStatus();
+  }
+
+  async batchSetEnabled(
+    accountIds: readonly string[],
+    enabled: boolean
+  ): Promise<{ updatedCount: number; status: StandaloneManagerStatus }> {
+    const idSet = new Set(accountIds.map((id) => id.trim()).filter(Boolean));
+    let updatedCount = 0;
+    if (idSet.size > 0) {
+      const now = Date.now();
+      await this.mutateVault((vault) => {
+        for (const account of vault.accounts) {
+          const key = account.id || makeAccountId(account.provider, account.email ?? '');
+          if (idSet.has(key) && account.enabled !== enabled) {
+            account.enabled = enabled;
+            account.updatedAt = now;
+            updatedCount += 1;
+          }
+        }
+      });
+    }
+    return { updatedCount, status: await this.getPublicStatus() };
+  }
+
+  async batchRemoveAccounts(accountIds: readonly string[]): Promise<{ removedCount: number; status: StandaloneManagerStatus }> {
+    const idSet = new Set(accountIds.map((id) => id.trim()).filter(Boolean));
+    let removedCount = 0;
+    if (idSet.size > 0) {
+      await this.mutateVault((vault) => {
+        const before = vault.accounts.length;
+        vault.accounts = vault.accounts.filter((a) => {
+          const key = a.id || makeAccountId(a.provider, a.email ?? '');
+          return !idSet.has(key);
+        });
+        removedCount = before - vault.accounts.length;
+        if (vault.accounts.length > 0 && !vault.accounts.some((a) => a.isDefault)) {
+          (vault.accounts.find((a) => a.enabled) ?? vault.accounts[0]).isDefault = true;
+        }
+      });
+    }
+    return { removedCount, status: await this.getPublicStatus() };
+  }
+
+  async batchImportImapAccounts(input: {
+    fileName?: string;
+    fileBase64?: string;
+    text?: string;
+    verifyConnections?: boolean;
+  }): Promise<{
+    totalRows: number;
+    importedCount: number;
+    updatedCount: number;
+    failedCount: number;
+    failures: BatchParseError[];
+    status: StandaloneManagerStatus;
+  }> {
+    const parsed = parseBatchEmailUpload(input);
+    const failures: BatchParseError[] = [...parsed.errors];
+    const verifiedRows: ParsedBatchEmailRow[] = [];
+
+    if (input.verifyConnections && parsed.rows.length > 0) {
+      const concurrency = 5;
+      let cursor = 0;
+      const runWorker = async (): Promise<void> => {
+        while (cursor < parsed.rows.length) {
+          const row = parsed.rows[cursor];
+          cursor += 1;
+          const preset = resolveImapSmtpPreset(row.provider, row.email);
+          const proxyUrl = await this.resolveProxyForProvider(row.provider);
+          try {
+            await verifyImapSmtpCredentials(
+              {
+                provider: row.provider,
+                email: row.email,
+                authCode: row.authCode,
+                imapHost: preset.imapHost,
+                imapPort: preset.imapPort,
+              },
+              { ...this.imapDeps, proxyUrl }
+            );
+            verifiedRows.push(row);
+          } catch (error) {
+            failures.push({
+              rowNumber: row.rowNumber,
+              email: row.email,
+              reason: sanitizeSecretMessage(error, [row.authCode]),
+            });
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(concurrency, parsed.rows.length) }, () => runWorker()));
+    } else {
+      verifiedRows.push(...parsed.rows);
+    }
+
+    let importedCount = 0;
+    let updatedCount = 0;
+    const now = Date.now();
+
+    if (verifiedRows.length > 0) {
+      await this.mutateVault((vault) => {
+        for (const row of verifiedRows) {
+          const preset = resolveImapSmtpPreset(row.provider, row.email);
+          const accountId = makeAccountId(row.provider, row.email);
+          const existingIdx = vault.accounts.findIndex(
+            (a) => (a.id || makeAccountId(a.provider, a.email ?? '')) === accountId
+          );
+          const existing = existingIdx >= 0 ? vault.accounts[existingIdx] : undefined;
+          const cred: ImapSmtpStoredCredential = {
+            id: accountId,
+            kind: 'imap_smtp',
+            provider: row.provider,
+            email: row.email,
+            displayName: row.displayName ?? existing?.displayName,
+            authCode: row.authCode,
+            imapHost: preset.imapHost,
+            imapPort: preset.imapPort,
+            smtpHost: preset.smtpHost,
+            smtpPort: preset.smtpPort,
+            enabled: existing ? existing.enabled : true,
+            isDefault: existing?.isDefault ?? vault.accounts.length === 0,
+            permissionMode: row.permissionMode,
+            source: 'vault',
+            connectedAt: existing?.connectedAt ?? now,
+            updatedAt: now,
+          };
+          if (existingIdx >= 0) {
+            vault.accounts[existingIdx] = cred;
+            updatedCount += 1;
+          } else {
+            vault.accounts.push(cred);
+            importedCount += 1;
+          }
+        }
+        if (vault.accounts.length > 0 && !vault.accounts.some((a) => a.isDefault)) {
+          (vault.accounts.find((a) => a.enabled) ?? vault.accounts[0]).isDefault = true;
+        }
+      });
+    }
+
+    failures.sort((a, b) => a.rowNumber - b.rowNumber);
+    return {
+      totalRows: parsed.rows.length + parsed.errors.length,
+      importedCount,
+      updatedCount,
+      failedCount: failures.length,
+      failures: failures.slice(0, 50),
+      status: await this.getPublicStatus(),
+    };
   }
 
   private async ensureOutlookToken(cred: OutlookStoredCredential): Promise<string> {

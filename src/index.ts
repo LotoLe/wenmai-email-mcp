@@ -36,9 +36,28 @@ async function runCliSetup(): Promise<void> {
   await openSystemBrowser(url);
 }
 
+const ALL_EMAIL_PROVIDERS = ['163', 'gmail', 'outlook'] as const;
+type EmailProviderName = (typeof ALL_EMAIL_PROVIDERS)[number];
+
+function resolveEnabledProviders(env: NodeJS.ProcessEnv = process.env): EmailProviderName[] {
+  const raw = (env.WENMAI_EMAIL_ENABLED_PROVIDERS ?? '').trim();
+  if (!raw) return [...ALL_EMAIL_PROVIDERS];
+  const parsed = raw
+    .split(',')
+    .map((item) => item.trim().toLowerCase())
+    .filter((item): item is EmailProviderName => (ALL_EMAIL_PROVIDERS as readonly string[]).includes(item));
+  const unique = [...new Set(parsed)];
+  return unique.length > 0 ? unique : [...ALL_EMAIL_PROVIDERS];
+}
+
 async function runMcpServer(): Promise<void> {
+  const enabledProviders = resolveEnabledProviders();
+  const hasOutlook = enabledProviders.includes('outlook');
+  const providerLabelText = enabledProviders
+    .map((p) => (p === '163' ? '163' : p === 'gmail' ? 'Gmail' : 'Outlook'))
+    .join(' / ');
   const server = new McpServer(
-    { name: 'wenmai-email-mcp', version: '1.1.0' },
+    { name: 'wenmai-email-mcp', version: '1.1.1' },
     { capabilities: { tools: {}, prompts: {}, resources: {} } }
   );
 
@@ -70,32 +89,37 @@ async function runMcpServer(): Promise<void> {
 
   server.tool(
     'email_usage_guide',
-    '获取稳卖邮箱 MCP 的使用说明、当前已绑定的全部邮箱状态、三大邮箱（163 / Gmail / Outlook）配置步骤以及常用提问示例。',
+    `获取稳卖邮箱 MCP 的使用说明、当前已绑定的全部邮箱状态、${providerLabelText} 邮箱配置步骤以及常用提问示例。`,
     {},
     async () => callSafe('email_usage_guide', {})
   );
 
   server.tool(
     'email_open_setup_wizard',
-    '在本机启动并打开可视化邮箱安全配置网页（http://127.0.0.1），支持添加多个 163 / Gmail / Outlook 邮箱并在「已绑定邮箱」弹窗中集中管理。密码直存本机加密库，不经过大模型。',
+    `在本机启动并打开可视化邮箱安全配置网页（http://127.0.0.1），支持添加多个 ${providerLabelText} 邮箱并在「已绑定邮箱」弹窗中集中管理。密码直存本机加密库，不经过大模型。`,
     {
-      provider: z.enum(['163', 'gmail', 'outlook']).optional().describe('可选，默认定位到的添加邮箱标签页。'),
+      provider: z
+        .enum(['163', 'gmail', 'outlook'])
+        .optional()
+        .describe('可选，默认定位到的添加邮箱标签页。'),
       open_accounts_modal: z.boolean().optional().describe('设为 true 时打开页面后直接弹出「已绑定邮箱管理」弹窗。'),
     },
     async (args) => callSafe('email_open_setup_wizard', args)
   );
 
-  server.tool(
-    'email_outlook_login',
-    '启动个人 Outlook / Hotmail 邮箱的微软官方 OAuth 2.0 PKCE 浏览器登录授权。',
-    {
-      client_id: z
-        .string()
-        .optional()
-        .describe('可选的 Azure 个人应用 Application (client) ID（若已在配置向导或环境变量 OUTLOOK_CLIENT_ID 中配置可省略）。'),
-    },
-    async (args) => callSafe('email_outlook_login', args)
-  );
+  if (hasOutlook) {
+    server.tool(
+      'email_outlook_login',
+      '启动个人 Outlook / Hotmail 邮箱的微软官方 OAuth 2.0 PKCE 浏览器登录授权。',
+      {
+        client_id: z
+          .string()
+          .optional()
+          .describe('可选的 Azure 个人应用 Application (client) ID（若已在配置向导或环境变量 OUTLOOK_CLIENT_ID 中配置可省略）。'),
+      },
+      async (args) => callSafe('email_outlook_login', args)
+    );
+  }
 
   // ── Core Email Tools ─────────────────────────────────────────────────────
 
