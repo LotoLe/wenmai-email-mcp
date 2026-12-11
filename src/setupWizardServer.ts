@@ -447,6 +447,22 @@ function renderWizardHtml(
     border-color: var(--border);
   }
   * { box-sizing: border-box; }
+  ::-webkit-scrollbar { width: 6px; height: 6px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: transparent; border-radius: 3px; transition: background 0.3s; }
+  html:hover::-webkit-scrollbar-thumb, body:hover::-webkit-scrollbar-thumb, *:hover::-webkit-scrollbar-thumb {
+    background: rgba(0, 0, 0, 0.12);
+  }
+  ::-webkit-scrollbar-thumb:hover { background: rgba(0, 0, 0, 0.22); }
+  html[data-theme="dark"]:hover::-webkit-scrollbar-thumb,
+  html[data-theme="dark"] body:hover::-webkit-scrollbar-thumb,
+  html[data-theme="dark"] *:hover::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.14);
+  }
+  html[data-theme="dark"]::-webkit-scrollbar-thumb:hover,
+  html[data-theme="dark"] ::-webkit-scrollbar-thumb:hover {
+    background: rgba(255, 255, 255, 0.24);
+  }
   body {
     margin: 0;
     font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
