@@ -93,7 +93,7 @@ async function runMcpServer(): Promise<void> {
     .map((p) => (p === '163' ? '163' : p === 'gmail' ? 'Gmail' : 'Outlook'))
     .join(' / ');
   const server = new McpServer(
-    { name: 'wenmai-email', version: '1.1.0' },
+    { name: 'wenmai-email', version: '1.1.1' },
     { capabilities: { tools: {}, prompts: {}, resources: {} } }
   );
 

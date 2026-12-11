@@ -1,7 +1,7 @@
 ---
 name: wenmai-email
 description: Manage connected personal NetEase 163 (163/126/yeah.net) and Gmail mailboxes through the wenmai-email plugin tools. Use whenever the user asks to check inbox or unread emails, search emails, read message bodies, download email attachments, manage or import email accounts, open the email console, draft replies, or send emails.
-version: 1.1.0
+version: 1.1.1
 ---
 
 # 稳卖个人邮箱助手（网易 163 / Gmail）

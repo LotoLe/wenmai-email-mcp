@@ -1,6 +1,6 @@
 {
   "name": "wenmai-email",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "连接管理多个网易 163 / 126 / yeah.net 与 Gmail 个人邮箱，支持邮件检索、附件下载、草稿保存与安全代发。",
   "author": {
     "name": "Wenmai Agent",

@@ -79,6 +79,8 @@ if (fs.existsSync(codexManifestFile)) {
 
   const unpackedSize = calcDirBytes(pluginDir);
   const pluginManifest = JSON.parse(fs.readFileSync(codexManifestFile, 'utf8'));
+  const versionedZipPath = path.join(distDir, `wenmai-email-${pluginManifest.version}.zip`);
+  fs.copyFileSync(zipPath, versionedZipPath);
 
   const hubEntry = {
     name: pluginManifest.name,
