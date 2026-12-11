@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BIN_PATH = path.resolve(__dirname, '..', 'bin', 'wenmai-email-mcp.cjs');
@@ -86,11 +87,13 @@ test('standalone bundle boots with zero node_modules and exposes tools, prompts,
 
   try {
     const initRes = await client.initialize();
-    assert.equal(initRes.serverInfo.name, 'wenmai-email-mcp');
+    assert.equal(initRes.serverInfo.name, 'wenmai-email');
 
     const toolsRes = await client.request('tools/list');
     const toolNames = toolsRes.tools.map((t) => t.name);
-    assert.equal(toolNames.length, 12);
+    assert.equal(toolNames.length, 14);
+    assert.ok(toolNames.includes('open_email_console'));
+    assert.ok(toolNames.includes('email_console_dispatch'));
     assert.ok(toolNames.includes('email_usage_guide'));
     assert.ok(toolNames.includes('email_open_setup_wizard'));
     assert.ok(toolNames.includes('email_outlook_login'));
@@ -100,7 +103,9 @@ test('standalone bundle boots with zero node_modules and exposes tools, prompts,
     assert.equal(promptsRes.prompts.length, 3);
 
     const resourcesRes = await client.request('resources/list');
-    assert.equal(resourcesRes.resources[0].uri, 'email://guide/quickstart');
+    const resourceUris = resourcesRes.resources.map((r) => r.uri);
+    assert.ok(resourceUris.includes('ui://wenmai-email/console.html'));
+    assert.ok(resourceUris.includes('email://guide/quickstart'));
 
     // Unconfigured onboarding hint check
     const accountsRes = await client.request('tools/call', {
@@ -109,7 +114,7 @@ test('standalone bundle boots with zero node_modules and exposes tools, prompts,
     });
     const accountsJson = JSON.parse(accountsRes.content[0].text);
     assert.equal(accountsJson.connectedCount, 0);
-    assert.match(accountsJson.onboardingHint, /email_open_setup_wizard/);
+    assert.match(accountsJson.onboardingHint, /open_email_console/);
 
     // Launch local setup wizard and test HTTP + CSRF protection
     const wizardRes = await client.request('tools/call', {
@@ -131,9 +136,12 @@ test('standalone bundle boots with zero node_modules and exposes tools, prompts,
     const htmlRes = await fetch(wizardJson.wizardUrl);
     assert.equal(htmlRes.status, 200);
     const html = await htmlRes.text();
-    assert.match(html, /稳卖邮箱 MCP · 本地安全配置向导/);
-    assert.match(html, /已绑定邮箱管理/);
+    assert.match(html, /个人邮箱配置/);
+    assert.match(html, /已绑定邮箱/);
     assert.match(html, /accountsModalMask/);
+    const inlineScript = html.match(/<script>([\s\S]*?)<\/script>/)?.[1];
+    assert.ok(inlineScript, 'inline script must be present');
+    assert.doesNotThrow(() => new vm.Script(inlineScript));
 
     // Saving proxy via wizard API encrypts state in vault.enc.json
     const proxySaveRes = await fetch(`http://127.0.0.1:${parsedUrl.port}/api/proxy`, {

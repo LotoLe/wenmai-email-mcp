@@ -92,6 +92,39 @@ export type StandaloneManagerStatus = {
   accounts: AccountPublicStatus[];
 };
 
+export type SendConfirmationPreview = {
+  kind: 'send' | 'reply';
+  fromEmail: string;
+  to: string[];
+  cc?: string[];
+  bcc?: string[];
+  subject: string;
+  bodyText: string;
+  attachmentCount?: number;
+  replyMessageId?: string;
+};
+
+/**
+ * Infers the owner-scoped `<CODEX_HOME>` directory when running inside an installed or staged
+ * Codex plugin (`<CODEX_HOME>/plugins/cache/<marketplace>/<plugin>/<version>` or
+ * `<CODEX_HOME>/plugins/<marketplace>/plugins/<plugin>`), keeping vault credentials isolated per
+ * Wenmai desktop account and preserved across plugin version upgrades.
+ */
+export function resolveCodexHomeFromPluginPath(startPath: string): string | undefined {
+  if (!startPath || !startPath.trim()) return undefined;
+  const resolved = path.resolve(startPath);
+  const parts = resolved.split(path.sep);
+  for (let i = parts.length - 1; i >= 1; i -= 1) {
+    if (parts[i] === 'cache' && parts[i - 1] === 'plugins' && i + 3 < parts.length) {
+      return parts.slice(0, i - 1).join(path.sep) || path.sep;
+    }
+    if (parts[i] === 'plugins' && i >= 2 && parts[i - 2] === 'plugins' && i + 1 < parts.length) {
+      return parts.slice(0, i - 2).join(path.sep) || path.sep;
+    }
+  }
+  return undefined;
+}
+
 const SYSTEM_PROXY_CACHE_TTL_MS = 15_000;
 let cachedSystemProxy: { value: string | undefined; expiresAt: number } | null = null;
 
@@ -353,18 +386,27 @@ export class StandaloneEmailManager {
   private writeChain: Promise<unknown> = Promise.resolve();
   private appliedProcessProxyEnv = false;
 
+  private readonly isHostedCodexPlugin: boolean;
+
   constructor(options: {
     configDir?: string;
     env?: NodeJS.ProcessEnv;
     imapDeps?: ImapSmtpClientDependencies;
     fetchImpl?: FetchLike;
     autoOpenBrowser?: boolean;
+    pluginRuntimeDir?: string;
   } = {}) {
     this.env = options.env ?? process.env;
+    const inferredCodexHome =
+      this.env.CODEX_HOME?.trim() ||
+      resolveCodexHomeFromPluginPath(options.pluginRuntimeDir ?? (typeof __dirname === 'string' ? __dirname : '')) ||
+      resolveCodexHomeFromPluginPath(process.cwd());
+    this.isHostedCodexPlugin = Boolean(inferredCodexHome);
     this.configDir =
       options.configDir ||
       this.env.WENMAI_EMAIL_CONFIG_DIR?.trim() ||
       this.env.EMAIL_MCP_CONFIG_DIR?.trim() ||
+      (inferredCodexHome ? path.join(inferredCodexHome, 'plugin-data', 'wenmai-email') : '') ||
       path.join(os.homedir(), '.wenmai-email-mcp');
     this.imapDeps = options.imapDeps ?? {};
     this.fetchImpl = options.fetchImpl ?? fetch;
@@ -398,6 +440,13 @@ export class StandaloneEmailManager {
   private resolveDownloadRoot(): string {
     const custom = this.env.EMAIL_DOWNLOAD_DIR?.trim();
     if (custom) return path.resolve(custom);
+    if (this.isHostedCodexPlugin) {
+      const downloadsDir = path.join(os.homedir(), 'Downloads');
+      if (existsSync(downloadsDir)) {
+        return path.join(downloadsDir, 'wenmai-email-attachments');
+      }
+      return path.join(this.configDir, 'attachments');
+    }
     return path.resolve(process.cwd(), 'email-attachments');
   }
 
@@ -1152,7 +1201,10 @@ export class StandaloneEmailManager {
   async executeTool(
     toolName: string,
     args: Record<string, unknown>,
-    wizardUrlGetter?: () => Promise<string>
+    wizardUrlGetter?: () => Promise<string>,
+    options?: {
+      confirmSend?: (preview: SendConfirmationPreview) => Promise<void>;
+    }
   ): Promise<unknown> {
     if (toolName === 'email_usage_guide') {
       return this.buildUsageGuide();
@@ -1212,7 +1264,7 @@ export class StandaloneEmailManager {
         ...(enabledAccounts.length === 0
           ? {
               onboardingHint:
-                '当前尚未连接任何邮箱。请主动询问用户需要绑定哪个邮箱（163 / Gmail / Outlook），并调用 `email_open_setup_wizard` 为用户弹出本地引导配置页。',
+                '当前尚未连接任何邮箱。请调用 `open_email_console` 为用户在客户端打开个人邮箱管理台完成绑定（支持网易 163 / Gmail 单个添加或 Excel 批量导入）。',
             }
           : {}),
       };
@@ -1395,6 +1447,18 @@ export class StandaloneEmailManager {
       case 'email_send_message': {
         this.assertCanSend(cred);
         const compose = await this.parseComposeArgs(args);
+        if (options?.confirmSend) {
+          await options.confirmSend({
+            kind: 'send',
+            fromEmail: cred.email ?? cred.provider,
+            to: compose.to,
+            cc: compose.cc,
+            bcc: compose.bcc,
+            subject: compose.subject,
+            bodyText: compose.bodyText,
+            attachmentCount: compose.attachments?.length ?? 0,
+          });
+        }
         if (cred.kind === 'imap_smtp') {
           const res = await sendSmtpEmail(cred, compose, await getImapDeps(cred));
           return { account: cred.email, provider: cred.provider, status: 'sent', ...res };
@@ -1412,6 +1476,16 @@ export class StandaloneEmailManager {
           throw new EmailConnectorStageError('UNKNOWN', '回复邮件需要提供 message_id 和 body_text');
         }
         if (cred.kind === 'outlook_oauth') {
+          if (options?.confirmSend) {
+            await options.confirmSend({
+              kind: 'reply',
+              fromEmail: cred.email ?? 'outlook',
+              to: [],
+              subject: `(回复邮件 ID: ${messageId})`,
+              bodyText,
+              replyMessageId: messageId,
+            });
+          }
           await replyOutlookEmail(await this.ensureOutlookToken(cred), messageId, bodyText, replyAll, this.fetchImpl);
           return { account: cred.email, provider: 'outlook', status: 'replied', messageId };
         }
@@ -1426,10 +1500,22 @@ export class StandaloneEmailManager {
         const cc = replyAll
           ? [...detail.to, ...(detail.cc ?? [])].filter((a) => !a.toLowerCase().includes(cred.email.toLowerCase()))
           : undefined;
+        const resolvedTo = [detail.from].filter(Boolean);
+        if (options?.confirmSend) {
+          await options.confirmSend({
+            kind: 'reply',
+            fromEmail: cred.email,
+            to: resolvedTo,
+            cc,
+            subject,
+            bodyText,
+            replyMessageId: messageId,
+          });
+        }
         const sent = await sendSmtpEmail(
           cred,
           {
-            to: [detail.from].filter(Boolean),
+            to: resolvedTo,
             cc,
             subject,
             bodyText,

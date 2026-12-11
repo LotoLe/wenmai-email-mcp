@@ -12,7 +12,12 @@
   },
   "main": "./bin/wenmai-email-mcp.cjs",
   "files": [
+    ".codex-plugin/",
+    ".agents/",
+    ".mcp.json",
+    "assets/",
     "bin/",
+    "skills/",
     "README.md",
     "LICENSE"
   ],

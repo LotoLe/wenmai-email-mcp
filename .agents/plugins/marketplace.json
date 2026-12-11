@@ -1,0 +1,20 @@
+{
+  "name": "wenmai-email-marketplace",
+  "interface": {
+    "displayName": "稳卖个人邮箱插件市场"
+  },
+  "plugins": [
+    {
+      "name": "wenmai-email",
+      "source": {
+        "source": "local",
+        "path": "./"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

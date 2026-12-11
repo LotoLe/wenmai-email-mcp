@@ -7,21 +7,61 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import { SetupWizardServer } from './setupWizardServer';
-import { openSystemBrowser, sanitizeSecretMessage, StandaloneEmailManager } from './store';
+import { dispatchWizardApi, renderEmailConsoleHtml, SetupWizardServer } from './setupWizardServer';
+import {
+  openSystemBrowser,
+  sanitizeSecretMessage,
+  StandaloneEmailManager,
+  type SendConfirmationPreview,
+} from './store';
 
-const QUICKSTART_MARKDOWN = `# 稳卖邮箱 MCP（wenmai-email-mcp）快速使用指南
+export const EMAIL_CONSOLE_RESOURCE_URI = 'ui://wenmai-email/console.html';
+
+const EMAIL_SEND_CONFIRM_SCHEMA = {
+  type: 'object' as const,
+  properties: {
+    confirm: { type: 'string' as const, enum: ['send', 'cancel'] },
+  },
+  required: ['confirm'],
+};
+
+const MAX_PREVIEW_BODY_CHARS = 200;
+const MAX_CONFIRM_MESSAGE_CHARS = 1_600;
+
+function truncateText(text: string, maxChars: number): string {
+  const normalized = text.replace(/\r\n/g, '\n').trim();
+  if (normalized.length <= maxChars) return normalized;
+  return `${normalized.slice(0, maxChars)}…`;
+}
+
+function buildSendConfirmationMessage(preview: SendConfirmationPreview): string {
+  const lines: string[] = [
+    preview.kind === 'reply' ? '请确认是否对外发送此回复邮件：' : '请确认是否对外发送此邮件：',
+    `• 发件账号：${preview.fromEmail}`,
+  ];
+  if (preview.to.length > 0) lines.push(`• 收件人：${preview.to.join(', ')}`);
+  if (preview.cc && preview.cc.length > 0) lines.push(`• 抄送：${preview.cc.join(', ')}`);
+  if (preview.bcc && preview.bcc.length > 0) lines.push(`• 密送：${preview.bcc.join(', ')}`);
+  if (preview.replyMessageId) lines.push(`• 回复原邮件 ID：${preview.replyMessageId}`);
+  lines.push(`• 主题：${preview.subject || '(无主题)'}`);
+  if (preview.attachmentCount && preview.attachmentCount > 0) {
+    lines.push(`• 附件数：${preview.attachmentCount} 个`);
+  }
+  lines.push(`• 正文预览：${preview.bodyText.trim() ? truncateText(preview.bodyText, MAX_PREVIEW_BODY_CHARS) : '(空)'}`);
+  return truncateText(lines.join('\n'), MAX_CONFIRM_MESSAGE_CHARS);
+}
+
+const QUICKSTART_MARKDOWN = `# 稳卖个人邮箱插件（wenmai-email）快速使用指南
 
 ## 1. 支持的个人邮箱（支持同时绑定多个账号）
 - **网易个人邮箱**：\`@163.com\`、\`@126.com\`、\`@yeah.net\`（内置 \`RFC 2971\` 安全握手，彻底解决 \`Unsafe Login\` 报错）
-- **个人 Gmail**：\`@gmail.com\`（通过 16 位 Google 应用专用密码连接，支持 HTTP / SOCKS5 本地代理穿透）
-- **个人 Outlook / Hotmail**：\`@outlook.com\`、\`@hotmail.com\`（通过微软官方 OAuth 2.0 PKCE 授权连接）
+- **个人 Gmail**：\`@gmail.com\`（通过 16 位 Google 应用专用密码连接，自动识别本机系统代理并支持手动覆盖）
 
 ## 2. 绑定与集中管理多个邮箱
-在对话框直接对 AI 说：**“帮我打开邮箱配置向导”**（调用 \`email_open_setup_wizard\` 工具），浏览器将弹出本机 \`http://127.0.0.1\` 安全配置页：
-1. 可连续添加任意多个 163 / Gmail / Outlook 邮箱，并支持填写备注名称（如“美区店铺A”）；
-2. 点击页面右上角 **「📬 已绑定邮箱 (N)」** 弹窗，可集中搜索、筛选、切换默认邮箱、修改发信权限、测试连接或移除账号；
-3. 凭证经 \`AES-256-GCM\` 加密保存在本机 \`~/.wenmai-email-mcp/\`，不经过大模型，保存后立即生效。
+- 在「系统连接器 → 个人邮箱」或「插件中心 → 稳卖个人邮箱」点击 **「打开 / 打开邮箱管理台」**，也可在对话中直接说 **“帮我打开邮箱管理台”**（调用 \`open_email_console\`）：
+  1. 支持逐个添加 163 / Gmail 邮箱，或下载内置 Excel 模板进行 \`.xlsx\` / CSV 批量导入；
+  2. 点击右上角 **「已绑定邮箱」** 弹窗，可分页搜索、筛选、批量启停/移除、切换默认邮箱、修改发信权限或测试连接；
+  3. 凭证经 \`AES-256-GCM\` 加密保存在当前稳卖账号专属本地目录，不经过大模型，保存后立即生效。
 `;
 
 const manager = new StandaloneEmailManager();
@@ -57,9 +97,27 @@ async function runMcpServer(): Promise<void> {
     .map((p) => (p === '163' ? '163' : p === 'gmail' ? 'Gmail' : 'Outlook'))
     .join(' / ');
   const server = new McpServer(
-    { name: 'wenmai-email-mcp', version: '1.1.1' },
+    { name: 'wenmai-email', version: '1.1.0' },
     { capabilities: { tools: {}, prompts: {}, resources: {} } }
   );
+
+  const confirmSend = async (preview: SendConfirmationPreview): Promise<void> => {
+    if (process.env.WENMAI_EMAIL_SKIP_ELICITATION === '1') return;
+    const clientCapabilities = server.server.getClientCapabilities();
+    if (!clientCapabilities?.elicitation) return;
+    let elicitation: Awaited<ReturnType<typeof server.server.elicitInput>>;
+    try {
+      elicitation = await server.server.elicitInput({
+        message: buildSendConfirmationMessage(preview),
+        requestedSchema: EMAIL_SEND_CONFIRM_SCHEMA,
+      });
+    } catch {
+      throw new Error('邮件发送确认通道不可用，已安全拦截本次发信。');
+    }
+    if (elicitation.action !== 'accept' || elicitation.content?.confirm !== 'send') {
+      throw new Error('用户已取消本次邮件发送操作。');
+    }
+  };
 
   const accountSchema = z
     .string()
@@ -73,7 +131,7 @@ async function runMcpServer(): Promise<void> {
 
   const callSafe = async (toolName: string, args: Record<string, unknown>) => {
     try {
-      const output = await manager.executeTool(toolName, args, () => wizard.ensureStarted());
+      const output = await manager.executeTool(toolName, args, () => wizard.ensureStarted(), { confirmSend });
       return {
         content: [{ type: 'text' as const, text: JSON.stringify(output, null, 2) }],
       };
@@ -85,18 +143,133 @@ async function runMcpServer(): Promise<void> {
     }
   };
 
+  // ── MCP App UI Resource & Global Entrypoint ──────────────────────────────
+
+  server.registerResource(
+    'email-console-ui',
+    EMAIL_CONSOLE_RESOURCE_URI,
+    {
+      title: '个人邮箱管理台',
+      description: '稳卖个人邮箱可视化绑定、Excel 批量导入、账号权限与网络代理管理面板',
+      mimeType: 'text/html;profile=mcp-app',
+    },
+    async () => ({
+      contents: [
+        {
+          uri: EMAIL_CONSOLE_RESOURCE_URI,
+          mimeType: 'text/html;profile=mcp-app',
+          text: renderEmailConsoleHtml({ enabledProviders }),
+          _meta: {
+            ui: {
+              prefersBorder: false,
+            },
+            'openai/ui': {
+              availableDisplayModes: ['inline', 'fullscreen'],
+              preferredDisplayMode: 'fullscreen',
+            },
+          },
+        },
+      ],
+    })
+  );
+
+  server.registerTool(
+    'open_email_console',
+    {
+      title: '个人邮箱管理台',
+      description: `在客户端内打开个人邮箱管理台，支持添加多个 ${providerLabelText} 邮箱、Excel (.xlsx) 批量导入、分页管理已绑定账号、切换发信权限及配置代理。凭证加密直存本机，不经过大模型。`,
+      inputSchema: {
+        provider: z
+          .enum(['163', 'gmail', 'outlook'])
+          .optional()
+          .describe('可选，默认定位到的邮箱平台标签页。'),
+        open_accounts_modal: z
+          .boolean()
+          .optional()
+          .describe('设为 true 时打开管理台后直接展开「已绑定邮箱」列表。'),
+      },
+      _meta: {
+        ui: {
+          resourceUri: EMAIL_CONSOLE_RESOURCE_URI,
+          visibility: ['model', 'app'],
+        },
+        'openai/outputTemplate': EMAIL_CONSOLE_RESOURCE_URI,
+        'openai/ui': {
+          entrypoints: [
+            {
+              type: 'global',
+              quickAction: {
+                title: '个人邮箱管理台',
+                target: {
+                  type: 'tool',
+                  name: 'open_email_console',
+                  arguments: {},
+                },
+              },
+            },
+          ],
+        },
+      },
+    },
+    async () => {
+      const status = await manager.getPublicStatus();
+      const summary = {
+        ok: true,
+        totalConnected: status.totalConnected,
+        providerCounts: status.providerCounts,
+        message: '已在客户端内打开个人邮箱管理台。',
+      };
+      return {
+        structuredContent: summary,
+        content: [{ type: 'text' as const, text: JSON.stringify(summary, null, 2) }],
+      };
+    }
+  );
+
+  server.registerTool(
+    'email_console_dispatch',
+    {
+      title: 'Email Console Internal Dispatch',
+      description: 'Internal RPC tool used exclusively by the wenmai-email MCP App console.',
+      inputSchema: {
+        path: z.string(),
+        method: z.string().optional(),
+        body: z.record(z.unknown()).optional(),
+      },
+      _meta: {
+        ui: {
+          visibility: ['app'],
+        },
+      },
+    },
+    async ({ path, method, body }) => {
+      const dispatched = await dispatchWizardApi(
+        manager,
+        enabledProviders,
+        path,
+        method ?? 'GET',
+        (body ?? {}) as Record<string, unknown>
+      );
+      return {
+        ...(dispatched.status >= 400 ? { isError: true } : {}),
+        structuredContent: dispatched.payload,
+        content: [{ type: 'text' as const, text: JSON.stringify(dispatched.payload) }],
+      };
+    }
+  );
+
   // ── Onboarding & Configuration Tools ─────────────────────────────────────
 
   server.tool(
     'email_usage_guide',
-    `获取稳卖邮箱 MCP 的使用说明、当前已绑定的全部邮箱状态、${providerLabelText} 邮箱配置步骤以及常用提问示例。`,
+    `获取稳卖邮箱插件的使用说明、当前已绑定的全部邮箱状态、${providerLabelText} 邮箱配置步骤以及常用提问示例。`,
     {},
     async () => callSafe('email_usage_guide', {})
   );
 
   server.tool(
     'email_open_setup_wizard',
-    `在本机启动并打开可视化邮箱安全配置网页（http://127.0.0.1），支持添加多个 ${providerLabelText} 邮箱并在「已绑定邮箱」弹窗中集中管理。密码直存本机加密库，不经过大模型。`,
+    `启动本地回环浏览器邮箱配置向导（http://127.0.0.1），支持添加与管理 ${providerLabelText} 邮箱（在稳卖客户端内请优先调用 open_email_console 直接打开内嵌管理台）。`,
     {
       provider: z
         .enum(['163', 'gmail', 'outlook'])
@@ -167,7 +340,7 @@ async function runMcpServer(): Promise<void> {
 
   server.tool(
     'email_download_attachment',
-    '将指定邮件的附件下载到本地 email-attachments 目录并返回保存路径。',
+    '将指定邮件的附件下载到本地目录并返回保存路径。',
     {
       account: accountSchema,
       provider: providerSchema,
@@ -190,14 +363,14 @@ async function runMcpServer(): Promise<void> {
       subject: z.string().describe('邮件主题。'),
       body_text: z.string().describe('纯文本邮件正文。'),
       body_html: z.string().optional().describe('可选 HTML 格式正文。'),
-      attachment_paths: z.array(z.string().min(1)).optional().describe('可选的当前工作区内本地附件相对路径。'),
+      attachment_paths: z.array(z.string().min(1)).optional().describe('可选的本地附件路径（限下载/桌面/文档目录内普通文件）。'),
     },
     async (args) => callSafe('email_create_draft', args)
   );
 
   server.tool(
     'email_send_message',
-    '直接对外发送邮件。仅当用户为该邮箱开启了 allow_send（允许直接发信）权限时可用；未开启时请使用 email_create_draft。',
+    '直接对外发送邮件。仅当用户为该邮箱开启了 allow_send（允许直接发信）权限时可用（非完全访问权限下会弹出客户端确认卡）；未开启时请使用 email_create_draft。',
     {
       account: accountSchema,
       provider: providerSchema,
@@ -207,14 +380,14 @@ async function runMcpServer(): Promise<void> {
       subject: z.string().describe('邮件主题。'),
       body_text: z.string().describe('纯文本邮件正文。'),
       body_html: z.string().optional().describe('可选 HTML 格式正文。'),
-      attachment_paths: z.array(z.string().min(1)).optional().describe('可选的当前工作区内本地附件相对路径。'),
+      attachment_paths: z.array(z.string().min(1)).optional().describe('可选的本地附件路径（限下载/桌面/文档目录内普通文件）。'),
     },
     async (args) => callSafe('email_send_message', args)
   );
 
   server.tool(
     'email_reply_message',
-    '直接回复指定邮件。仅当用户为该邮箱开启了 allow_send 权限时可用。',
+    '直接回复指定邮件。仅当用户为该邮箱开启了 allow_send 权限时可用（非完全访问权限下会弹出客户端确认卡）。',
     {
       account: accountSchema,
       provider: providerSchema,
@@ -246,7 +419,7 @@ async function runMcpServer(): Promise<void> {
 
   server.prompt(
     'email-quickstart',
-    '打开邮箱可视化配置向导并查看绑定状态与上手指引',
+    '打开个人邮箱管理台并查看绑定状态与上手指引',
     {},
     async () => ({
       messages: [
@@ -254,7 +427,7 @@ async function runMcpServer(): Promise<void> {
           role: 'user',
           content: {
             type: 'text',
-            text: '请先调用 email_list_accounts 检查我当前已连接的邮箱；如果还没有绑定任何邮箱，请调用 email_open_setup_wizard 帮我弹出本地配置向导，并用简明中文告诉我如何绑定 163、Gmail 或 Outlook 邮箱。',
+            text: '请先调用 email_list_accounts 检查我当前已连接的邮箱；如果还没有绑定任何邮箱，请调用 open_email_console 帮我打开个人邮箱管理台，并用简明中文告诉我如何绑定 163 或 Gmail 邮箱。',
           },
         },
       ],
@@ -301,7 +474,7 @@ async function runMcpServer(): Promise<void> {
     'quickstart-guide',
     'email://guide/quickstart',
     {
-      description: '稳卖邮箱 MCP（163 / Gmail / Outlook）多邮箱配置与使用手册',
+      description: '稳卖个人邮箱插件多邮箱配置与使用手册',
       mimeType: 'text/markdown',
     },
     async (uri) => ({

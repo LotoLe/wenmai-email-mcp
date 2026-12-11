@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "wenmai-email": {
+      "command": "node",
+      "args": ["./bin/wenmai-email-mcp.cjs"],
+      "env": {
+        "WENMAI_EMAIL_ENABLED_PROVIDERS": "163,gmail",
+        "WENMAI_EMAIL_NO_BROWSER": "1"
+      }
+    }
+  }
+}

@@ -46,6 +46,154 @@ async function readJsonBody(req: http.IncomingMessage, maxBytes = 64 * 1024): Pr
   return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
 }
 
+export type WizardApiDispatchResult = {
+  status: number;
+  payload: Record<string, unknown>;
+};
+
+/**
+ * Shared business dispatcher used by both the standalone loopback HTTP wizard (`SetupWizardServer`)
+ * and the in-app MCP App console (`email_console_dispatch` via `window.openai.callTool`).
+ */
+export async function dispatchWizardApi(
+  manager: StandaloneEmailManager,
+  enabledProviders: readonly WizardProviderId[],
+  pathname: string,
+  method = 'GET',
+  body: Record<string, unknown> = {}
+): Promise<WizardApiDispatchResult> {
+  const upperMethod = method.toUpperCase();
+  try {
+    if (upperMethod === 'GET' && pathname === '/api/status') {
+      return { status: 200, payload: { ok: true, data: await manager.getPublicStatus() } };
+    }
+
+    if (upperMethod === 'POST' && pathname === '/api/proxy') {
+      const proxyUrl = typeof body.proxyUrl === 'string' ? body.proxyUrl : undefined;
+      await manager.setProxyUrl(proxyUrl);
+      return { status: 200, payload: { ok: true, data: await manager.getPublicStatus() } };
+    }
+
+    if (upperMethod === 'POST' && pathname === '/api/configure-imap') {
+      const provider = body.provider === '163' || body.provider === 'gmail' ? body.provider : null;
+      if (!provider || !enabledProviders.includes(provider)) {
+        return { status: 400, payload: { ok: false, error: '无效的邮箱类型' } };
+      }
+      const email = typeof body.email === 'string' ? body.email : '';
+      const authCode = typeof body.authCode === 'string' ? body.authCode : '';
+      const displayName = typeof body.displayName === 'string' ? body.displayName : undefined;
+      const permissionMode: EmailConnectorPermissionMode =
+        body.permissionMode === 'allow_send' ? 'allow_send' : 'read_and_draft';
+      const added = await manager.configureImapAccount({
+        provider,
+        email,
+        authCode,
+        displayName,
+        permissionMode,
+        imapHost: typeof body.imapHost === 'string' ? body.imapHost : undefined,
+        imapPort: typeof body.imapPort === 'number' ? body.imapPort : undefined,
+        smtpHost: typeof body.smtpHost === 'string' ? body.smtpHost : undefined,
+        smtpPort: typeof body.smtpPort === 'number' ? body.smtpPort : undefined,
+      });
+      return { status: 200, payload: { ok: true, account: added, data: await manager.getPublicStatus() } };
+    }
+
+    if (upperMethod === 'POST' && pathname === '/api/outlook-start') {
+      if (!enabledProviders.includes('outlook')) {
+        return { status: 403, payload: { ok: false, error: '当前版本暂未启用 Outlook 授权' } };
+      }
+      const clientId = typeof body.clientId === 'string' ? body.clientId : undefined;
+      const displayName = typeof body.displayName === 'string' ? body.displayName : undefined;
+      const permissionMode: EmailConnectorPermissionMode =
+        body.permissionMode === 'allow_send' ? 'allow_send' : 'read_and_draft';
+      const started = await manager.startOutlookOAuth({
+        clientId,
+        displayName,
+        permissionMode,
+        waitForCompletion: false,
+      });
+      return {
+        status: 200,
+        payload: {
+          ok: true,
+          authorizationUrl: started.authorizationUrl,
+          data: await manager.getPublicStatus(),
+        },
+      };
+    }
+
+    if (upperMethod === 'POST' && pathname === '/api/permission') {
+      const selector = String(body.accountId || body.provider || '');
+      const permissionMode: EmailConnectorPermissionMode =
+        body.permissionMode === 'allow_send' ? 'allow_send' : 'read_and_draft';
+      return { status: 200, payload: { ok: true, data: await manager.setPermissionMode(selector, permissionMode) } };
+    }
+
+    if (upperMethod === 'POST' && pathname === '/api/default') {
+      const selector = String(body.accountId || '');
+      return { status: 200, payload: { ok: true, data: await manager.setDefaultAccount(selector) } };
+    }
+
+    if (upperMethod === 'POST' && pathname === '/api/toggle') {
+      const selector = String(body.accountId || body.provider || '');
+      return { status: 200, payload: { ok: true, data: await manager.setEnabled(selector, Boolean(body.enabled)) } };
+    }
+
+    if (upperMethod === 'POST' && pathname === '/api/test') {
+      const selector = String(body.accountId || body.provider || '');
+      return { status: 200, payload: { ok: true, data: await manager.testConnection(selector) } };
+    }
+
+    if (upperMethod === 'POST' && pathname === '/api/disconnect') {
+      const selector = String(body.accountId || body.provider || '');
+      return { status: 200, payload: { ok: true, data: await manager.disconnect(selector) } };
+    }
+
+    if (upperMethod === 'POST' && pathname === '/api/batch-toggle') {
+      const ids = Array.isArray(body.accountIds)
+        ? body.accountIds.filter((v): v is string => typeof v === 'string')
+        : [];
+      const result = await manager.batchSetEnabled(ids, Boolean(body.enabled));
+      return { status: 200, payload: { ok: true, updatedCount: result.updatedCount, data: result.status } };
+    }
+
+    if (upperMethod === 'POST' && pathname === '/api/batch-remove') {
+      const ids = Array.isArray(body.accountIds)
+        ? body.accountIds.filter((v): v is string => typeof v === 'string')
+        : [];
+      const result = await manager.batchRemoveAccounts(ids);
+      return { status: 200, payload: { ok: true, removedCount: result.removedCount, data: result.status } };
+    }
+
+    if (upperMethod === 'POST' && pathname === '/api/batch-import') {
+      const result = await manager.batchImportImapAccounts({
+        fileName: typeof body.fileName === 'string' ? body.fileName : undefined,
+        fileBase64: typeof body.fileBase64 === 'string' ? body.fileBase64 : undefined,
+        text: typeof body.text === 'string' ? body.text : undefined,
+        verifyConnections: body.verifyConnections === true,
+      });
+      return {
+        status: 200,
+        payload: {
+          ok: true,
+          summary: {
+            totalRows: result.totalRows,
+            importedCount: result.importedCount,
+            updatedCount: result.updatedCount,
+            failedCount: result.failedCount,
+            failures: result.failures,
+          },
+          data: result.status,
+        },
+      };
+    }
+
+    return { status: 404, payload: { ok: false, error: 'Not Found' } };
+  } catch (error) {
+    return { status: 400, payload: { ok: false, error: sanitizeSecretMessage(error) } };
+  }
+}
+
 export class SetupWizardServer {
   private server: http.Server | null = null;
   private port = 0;
@@ -167,146 +315,16 @@ export class SetupWizardServer {
     }
 
     try {
-      if (req.method === 'GET' && reqUrl.pathname === '/api/status') {
-        this.sendJson(res, 200, { ok: true, data: await this.manager.getPublicStatus() });
-        return;
-      }
-
-      if (req.method === 'POST' && reqUrl.pathname === '/api/proxy') {
-        const body = await readJsonBody(req);
-        const proxyUrl = typeof body.proxyUrl === 'string' ? body.proxyUrl : undefined;
-        await this.manager.setProxyUrl(proxyUrl);
-        this.sendJson(res, 200, { ok: true, data: await this.manager.getPublicStatus() });
-        return;
-      }
-
-      if (req.method === 'POST' && reqUrl.pathname === '/api/configure-imap') {
-        const body = await readJsonBody(req);
-        const provider = body.provider === '163' || body.provider === 'gmail' ? body.provider : null;
-        if (!provider) {
-          this.sendJson(res, 400, { ok: false, error: '无效的邮箱类型' });
-          return;
-        }
-        const email = typeof body.email === 'string' ? body.email : '';
-        const authCode = typeof body.authCode === 'string' ? body.authCode : '';
-        const displayName = typeof body.displayName === 'string' ? body.displayName : undefined;
-        const permissionMode: EmailConnectorPermissionMode =
-          body.permissionMode === 'allow_send' ? 'allow_send' : 'read_and_draft';
-        const added = await this.manager.configureImapAccount({
-          provider,
-          email,
-          authCode,
-          displayName,
-          permissionMode,
-          imapHost: typeof body.imapHost === 'string' ? body.imapHost : undefined,
-          imapPort: typeof body.imapPort === 'number' ? body.imapPort : undefined,
-          smtpHost: typeof body.smtpHost === 'string' ? body.smtpHost : undefined,
-          smtpPort: typeof body.smtpPort === 'number' ? body.smtpPort : undefined,
-        });
-        this.sendJson(res, 200, { ok: true, account: added, data: await this.manager.getPublicStatus() });
-        return;
-      }
-
-      if (req.method === 'POST' && reqUrl.pathname === '/api/outlook-start') {
-        if (!resolveEnabledWizardProviders().includes('outlook')) {
-          this.sendJson(res, 403, { ok: false, error: '当前版本暂未启用 Outlook 授权' });
-          return;
-        }
-        const body = await readJsonBody(req);
-        const clientId = typeof body.clientId === 'string' ? body.clientId : undefined;
-        const displayName = typeof body.displayName === 'string' ? body.displayName : undefined;
-        const permissionMode: EmailConnectorPermissionMode =
-          body.permissionMode === 'allow_send' ? 'allow_send' : 'read_and_draft';
-        const started = await this.manager.startOutlookOAuth({
-          clientId,
-          displayName,
-          permissionMode,
-          waitForCompletion: false,
-        });
-        this.sendJson(res, 200, {
-          ok: true,
-          authorizationUrl: started.authorizationUrl,
-          data: await this.manager.getPublicStatus(),
-        });
-        return;
-      }
-
-      if (req.method === 'POST' && reqUrl.pathname === '/api/permission') {
-        const body = await readJsonBody(req);
-        const selector = String(body.accountId || body.provider || '');
-        const permissionMode: EmailConnectorPermissionMode =
-          body.permissionMode === 'allow_send' ? 'allow_send' : 'read_and_draft';
-        this.sendJson(res, 200, { ok: true, data: await this.manager.setPermissionMode(selector, permissionMode) });
-        return;
-      }
-
-      if (req.method === 'POST' && reqUrl.pathname === '/api/default') {
-        const body = await readJsonBody(req);
-        const selector = String(body.accountId || '');
-        this.sendJson(res, 200, { ok: true, data: await this.manager.setDefaultAccount(selector) });
-        return;
-      }
-
-      if (req.method === 'POST' && reqUrl.pathname === '/api/toggle') {
-        const body = await readJsonBody(req);
-        const selector = String(body.accountId || body.provider || '');
-        this.sendJson(res, 200, { ok: true, data: await this.manager.setEnabled(selector, Boolean(body.enabled)) });
-        return;
-      }
-
-      if (req.method === 'POST' && reqUrl.pathname === '/api/test') {
-        const body = await readJsonBody(req);
-        const selector = String(body.accountId || body.provider || '');
-        this.sendJson(res, 200, { ok: true, data: await this.manager.testConnection(selector) });
-        return;
-      }
-
-      if (req.method === 'POST' && reqUrl.pathname === '/api/disconnect') {
-        const body = await readJsonBody(req);
-        const selector = String(body.accountId || body.provider || '');
-        this.sendJson(res, 200, { ok: true, data: await this.manager.disconnect(selector) });
-        return;
-      }
-
-      if (req.method === 'POST' && reqUrl.pathname === '/api/batch-toggle') {
-        const body = await readJsonBody(req);
-        const ids = Array.isArray(body.accountIds) ? body.accountIds.filter((v): v is string => typeof v === 'string') : [];
-        const result = await this.manager.batchSetEnabled(ids, Boolean(body.enabled));
-        this.sendJson(res, 200, { ok: true, updatedCount: result.updatedCount, data: result.status });
-        return;
-      }
-
-      if (req.method === 'POST' && reqUrl.pathname === '/api/batch-remove') {
-        const body = await readJsonBody(req);
-        const ids = Array.isArray(body.accountIds) ? body.accountIds.filter((v): v is string => typeof v === 'string') : [];
-        const result = await this.manager.batchRemoveAccounts(ids);
-        this.sendJson(res, 200, { ok: true, removedCount: result.removedCount, data: result.status });
-        return;
-      }
-
-      if (req.method === 'POST' && reqUrl.pathname === '/api/batch-import') {
-        const body = await readJsonBody(req, 4 * 1024 * 1024);
-        const result = await this.manager.batchImportImapAccounts({
-          fileName: typeof body.fileName === 'string' ? body.fileName : undefined,
-          fileBase64: typeof body.fileBase64 === 'string' ? body.fileBase64 : undefined,
-          text: typeof body.text === 'string' ? body.text : undefined,
-          verifyConnections: body.verifyConnections === true,
-        });
-        this.sendJson(res, 200, {
-          ok: true,
-          summary: {
-            totalRows: result.totalRows,
-            importedCount: result.importedCount,
-            updatedCount: result.updatedCount,
-            failedCount: result.failedCount,
-            failures: result.failures,
-          },
-          data: result.status,
-        });
-        return;
-      }
-
-      this.sendJson(res, 404, { ok: false, error: 'Not Found' });
+      const maxBytes = reqUrl.pathname === '/api/batch-import' ? 4 * 1024 * 1024 : 64 * 1024;
+      const body = req.method === 'POST' ? await readJsonBody(req, maxBytes) : {};
+      const result = await dispatchWizardApi(
+        this.manager,
+        resolveEnabledWizardProviders(),
+        reqUrl.pathname,
+        req.method ?? 'GET',
+        body
+      );
+      this.sendJson(res, result.status, result.payload);
     } catch (error) {
       this.sendJson(res, 400, { ok: false, error: sanitizeSecretMessage(error) });
     }
@@ -334,6 +352,13 @@ const ICON_UPLOAD =
 const ICON_DOWNLOAD =
   '<svg class="ico" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>';
 
+export function renderEmailConsoleHtml(options?: {
+  token?: string;
+  enabledProviders?: readonly WizardProviderId[];
+}): string {
+  return renderWizardHtml(options?.token ?? '', options?.enabledProviders ?? resolveEnabledWizardProviders());
+}
+
 function renderWizardHtml(
   token: string,
   enabledProviders: readonly WizardProviderId[] = ALL_WIZARD_PROVIDERS
@@ -358,6 +383,7 @@ function renderWizardHtml(
     --border: #e5e8ef;
     --primary: #1b1b20;
     --primary-hover: #32323a;
+    --primary-fg: #ffffff;
     --accent: #2563eb;
     --accent-bg: #eff6ff;
     --ok: #16a34a;
@@ -365,6 +391,60 @@ function renderWizardHtml(
     --danger: #dc2626;
     --danger-bg: #fef2f2;
     --fill: #f2f4f7;
+  }
+  html[data-theme="dark"] {
+    --bg: #121316;
+    --card: #1a1c21;
+    --text-1: #f2f4f8;
+    --text-2: #a8b0bf;
+    --text-3: #768094;
+    --border: #2a2e37;
+    --primary: #f2f4f8;
+    --primary-hover: #dce1ea;
+    --primary-fg: #14161a;
+    --accent: #60a5fa;
+    --accent-bg: rgba(59, 130, 246, 0.16);
+    --ok: #4ade80;
+    --ok-bg: rgba(34, 197, 94, 0.16);
+    --danger: #f87171;
+    --danger-bg: rgba(239, 68, 68, 0.16);
+    --fill: #23262e;
+  }
+  html.mcp-app .wrap {
+    padding-top: 52px;
+  }
+  html[data-theme="dark"] input,
+  html[data-theme="dark"] select,
+  html[data-theme="dark"] textarea {
+    background: #14161b;
+    color: var(--text-1);
+    border-color: var(--border);
+  }
+  html[data-theme="dark"] .btn {
+    background: var(--card);
+    color: var(--text-1);
+    border-color: var(--border);
+  }
+  html[data-theme="dark"] .btn-primary {
+    background: var(--primary);
+    color: var(--primary-fg);
+    border-color: var(--primary);
+  }
+  html[data-theme="dark"] .toast-item {
+    background: #1e2128;
+    border-color: var(--border);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+  }
+  html[data-theme="dark"] .proxy-trigger:hover {
+    border-color: var(--primary);
+    background: var(--fill);
+  }
+  html[data-theme="dark"] .guide,
+  html[data-theme="dark"] .dropzone,
+  html[data-theme="dark"] .acc-table thead th,
+  html[data-theme="dark"] .modal-footer {
+    background: #16181d;
+    border-color: var(--border);
   }
   * { box-sizing: border-box; }
   body {
@@ -417,7 +497,7 @@ function renderWizardHtml(
     min-width: 20px; height: 20px; padding: 0 6px; border-radius: 999px;
     font-size: 11.5px; font-weight: 700; background: var(--fill); color: var(--text-2);
   }
-  .accounts-count.has { background: var(--primary); color: #fff; }
+  .accounts-count.has { background: var(--primary); color: var(--primary-fg); }
   .card {
     background: var(--card); border: 1px solid var(--border); border-radius: 14px;
     padding: 18px 20px; margin-bottom: 16px; box-shadow: 0 2px 8px rgba(15,23,42,0.03);
@@ -786,17 +866,116 @@ function renderWizardHtml(
   </div>
 </div>
 
+<!-- 通用二次确认弹窗（兼容沙箱 iframe） -->
+<div class="modal-mask" id="confirmModalMask" style="z-index:120;">
+  <div class="modal-dialog" style="max-width:420px;" role="dialog" aria-modal="true">
+    <div class="modal-header">
+      <h3 class="modal-title" id="confirmModalTitle">确认操作</h3>
+      <button class="modal-close" onclick="resolveConfirmModal(false)" aria-label="关闭">×</button>
+    </div>
+    <div class="modal-body-padded" style="min-height:auto;font-size:13.5px;color:var(--text-2);" id="confirmModalMessage"></div>
+    <div class="modal-footer" style="justify-content:flex-end;">
+      <div style="display:flex;gap:8px;">
+        <button class="btn btn-sm" onclick="resolveConfirmModal(false)">取消</button>
+        <button class="btn btn-sm btn-danger" id="confirmModalOkBtn" onclick="resolveConfirmModal(true)">确认移除</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <script>
   const TOKEN = ${JSON.stringify(token)};
   const ENABLED_PROVIDERS = ${JSON.stringify(enabledProviders)};
+  const IS_MCP_APP = Boolean(window.openai && typeof window.openai.callTool === 'function');
+  if (IS_MCP_APP) {
+    document.documentElement.classList.add('mcp-app');
+  }
+  function syncHostTheme(theme) {
+    if (theme === 'dark' || theme === 'light') {
+      document.documentElement.setAttribute('data-theme', theme);
+    }
+  }
+  if (window.openai && window.openai.theme) {
+    syncHostTheme(window.openai.theme);
+  }
   const initParams = new URLSearchParams(location.search);
-  let currentTab = initParams.get('provider') || ENABLED_PROVIDERS[0] || '163';
+  let currentTab =
+    (window.openai && window.openai.toolInput && window.openai.toolInput.provider) ||
+    initParams.get('provider') ||
+    ENABLED_PROVIDERS[0] ||
+    '163';
   if (!ENABLED_PROVIDERS.includes(currentTab)) currentTab = ENABLED_PROVIDERS[0] || '163';
   let state = null;
   let draftPerm = 'read_and_draft';
   let modalFilter = 'all';
+  let pendingConfirmResolver = null;
+
+  function askConfirm(message, title = '确认移除') {
+    const mask = document.getElementById('confirmModalMask');
+    const titleEl = document.getElementById('confirmModalTitle');
+    const msgEl = document.getElementById('confirmModalMessage');
+    if (!mask || !msgEl) return Promise.resolve(true);
+    if (titleEl) titleEl.textContent = title;
+    msgEl.textContent = message;
+    mask.classList.add('open');
+    return new Promise((resolve) => {
+      pendingConfirmResolver = resolve;
+    });
+  }
+
+  function resolveConfirmModal(confirmed) {
+    const mask = document.getElementById('confirmModalMask');
+    if (mask) mask.classList.remove('open');
+    const resolver = pendingConfirmResolver;
+    pendingConfirmResolver = null;
+    if (resolver) resolver(Boolean(confirmed));
+  }
+
+  window.addEventListener('openai:set_globals', (event) => {
+    const globals = (event && event.detail && event.detail.globals) || {};
+    if (globals.theme) syncHostTheme(globals.theme);
+    if (globals.toolInput && typeof globals.toolInput === 'object') {
+      const p = globals.toolInput.provider;
+      if (p && ENABLED_PROVIDERS.includes(p)) {
+        currentTab = p;
+        if (state) render();
+      }
+      if (globals.toolInput.open_accounts_modal === true && state) {
+        openAccountsModal('all');
+      }
+    }
+  });
+
+  document.addEventListener('click', (event) => {
+    const anchor = event.target && event.target.closest ? event.target.closest('a[href]') : null;
+    if (!anchor) return;
+    const href = anchor.getAttribute('href') || '';
+    if (
+      (href.startsWith('http://') || href.startsWith('https://')) &&
+      window.openai &&
+      typeof window.openai.openExternal === 'function'
+    ) {
+      event.preventDefault();
+      window.openai.openExternal(href);
+    }
+  });
 
   async function api(path, method = 'GET', body) {
+    if (window.openai && typeof window.openai.callTool === 'function') {
+      const toolRes = await window.openai.callTool('email_console_dispatch', {
+        path,
+        method,
+        body: body || {},
+      });
+      const textItem = Array.isArray(toolRes && toolRes.content)
+        ? toolRes.content.find((item) => item && item.type === 'text' && typeof item.text === 'string')
+        : null;
+      const json = (toolRes && toolRes.structuredContent) || (textItem ? JSON.parse(textItem.text) : null);
+      if (!json || !json.ok || (toolRes && toolRes.isError)) {
+        throw new Error((json && json.error) || (textItem && textItem.text) || '请求失败');
+      }
+      return json;
+    }
     const res = await fetch(path, {
       method,
       headers: {
@@ -869,7 +1048,10 @@ function renderWizardHtml(
     const proxyInput = document.getElementById('proxyInput');
     if (proxyInput) proxyInput.value = state.manualProxyUrl || '';
     render();
-    if (initParams.get('modal') === 'accounts') {
+    if (
+      initParams.get('modal') === 'accounts' ||
+      (window.openai && window.openai.toolInput && window.openai.toolInput.open_accounts_modal === true)
+    ) {
       initParams.delete('modal');
       openAccountsModal('all');
     }
@@ -1385,7 +1567,7 @@ function renderWizardHtml(
   async function batchRemoveSelected() {
     const ids = [...selectedIds];
     if (ids.length === 0) return;
-    if (!confirm('确定要批量移除选中的 ' + ids.length + ' 个邮箱吗？')) return;
+    if (!(await askConfirm('确定要批量移除选中的 ' + ids.length + ' 个邮箱吗？', '确认批量移除'))) return;
     try {
       const res = await api('/api/batch-remove', 'POST', { accountIds: ids });
       state = res.data;
@@ -1590,7 +1772,7 @@ function renderWizardHtml(
   }
 
   async function disconnectConn(accountId, emailLabel) {
-    if (!confirm('确认从本机移除邮箱 ' + emailLabel + ' 的加密凭证吗？')) return;
+    if (!(await askConfirm('确认从本机移除邮箱 ' + emailLabel + ' 的加密凭证吗？', '确认移除邮箱'))) return;
     try {
       const res = await api('/api/disconnect', 'POST', { accountId });
       state = res.data;

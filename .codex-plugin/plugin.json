@@ -1,0 +1,48 @@
+{
+  "name": "wenmai-email",
+  "version": "1.1.0",
+  "description": "连接管理多个网易 163 / 126 / yeah.net 与 Gmail 个人邮箱，支持邮件检索、附件下载、草稿保存与安全代发。",
+  "author": {
+    "name": "Wenmai Agent",
+    "url": "https://wenmai-ai.com/"
+  },
+  "homepage": "https://wenmai-ai.com/",
+  "repository": "https://github.com/LotoLe/wenmai-email-mcp",
+  "license": "Apache-2.0",
+  "keywords": [
+    "email",
+    "mail",
+    "163",
+    "126",
+    "yeah",
+    "gmail",
+    "imap",
+    "smtp",
+    "inbox",
+    "邮箱",
+    "邮件"
+  ],
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "稳卖个人邮箱",
+    "shortDescription": "连接网易 163 与 Gmail 个人邮箱，收发与批量管理多邮箱账号",
+    "longDescription": "在客户端内一站式绑定与管理多个网易个人邮箱（163 / 126 / yeah.net）及 Gmail 个人邮箱，支持 Excel 批量导入、系统代理自动识别、未读邮件检索汇总、附件下载、草稿箱保存及双重权限保护代发。",
+    "developerName": "Wenmai Agent",
+    "category": "Productivity",
+    "capabilities": [
+      "Interactive",
+      "Write"
+    ],
+    "websiteURL": "https://wenmai-ai.com/",
+    "composerIcon": "./assets/icon.svg",
+    "logo": "./assets/logo.svg",
+    "defaultPrompt": [
+      "打开个人邮箱管理台帮我添加邮箱",
+      "查看我默认邮箱收件箱里最近 5 封未读邮件并总结待办",
+      "在收件箱查找最新客户询盘邮件并起草回复存入草稿箱"
+    ],
+    "brandColor": "#2563EB",
+    "screenshots": []
+  }
+}

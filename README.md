@@ -1,12 +1,15 @@
-# 稳卖邮箱 MCP（`wenmai-email-mcp`）
+# 稳卖个人邮箱插件 / MCP（`wenmai-email`）
 
-面向 **稳卖浏览器**、**稳卖Agent** 及各类 MCP 客户端的个人邮箱连接器，一套配置同时支持 **网易个人邮箱（163 / 126 / yeah.net）**、**个人 Gmail** 与 **个人 Outlook / Hotmail**。
+面向 **稳卖Agent**（Codex 标准插件 + 内嵌 MCP App 管理台）、**稳卖浏览器** 及通用 MCP 客户端的个人邮箱插件，支持同时连接与批量管理多个 **网易个人邮箱（163 / 126 / yeah.net）** 与 **个人 Gmail**（预留 Outlook OAuth 2.0 门控扩展）。
 
 ## 核心特性
 
-- **即贴即装（零编译、零子包下载）**：仓库已预打包单文件可执行程序 `bin/wenmai-email-mcp.cjs`（无任何 C++ `.node` 原生模块、零运行时第三方 npm 依赖），通过 `npx` 拉取仓库即可快速启动。
-- **内置本地可视化引导配置向导**：无需手动在 JSON 里拼写密码，装好后在对话中对 AI 说一句 **“帮我打开邮箱配置向导”**，即自动弹出本机 `http://127.0.0.1` 网页向导（含三步图文指引、一键测通、本机代理设置与发信权限开关）。
-- **本机加密与隐私保护**：所有授权码与 OAuth Token 经 `AES-256-GCM` 加密保存在本机 `~/.wenmai-email-mcp/` 目录，**不经过大模型上下文、不上传任何云端服务器**。
+- **原生 Codex 标准插件（`.codex-plugin/plugin.json`）+ 内嵌 MCP App 管理台**：
+  - 仓库本身既是标准 Codex 插件包，也是可直接订阅的 GitHub 插件市场（`.agents/plugins/marketplace.json`）；
+  - 内置 `ui://wenmai-email/console.html` MCP App 资源与 `open_email_console` 全局入口，在稳卖客户端内无需跳转外部浏览器即可直接打开全尺寸管理台（支持亮暗主题自动跟随、Excel `.xlsx` 批量导入、分页管理与系统代理自动识别）；
+  - 客户端安装插件后自动将 `.mcp.json` 中的 `node` 重定向到客户端内置 Electron Node，并按当前登录账号将加密库隔离存储在 `<CODEX_HOME>/plugin-data/wenmai-email/`（免卸载覆盖更新不丢邮箱配置）。
+- **即贴即装（零编译、零子包下载）**：仓库已预打包单文件可执行程序 `bin/wenmai-email-mcp.cjs`（无任何 C++ `.node` 原生模块、零运行时第三方 npm 依赖），兼容独立 MCP 客户端与本地回环浏览器向导（`--setup`）。
+- **两层防误发安全护栏**：默认开启 **「仅读取与创建草稿」** 模式；开启 **「允许直接发信」** 后，非完全访问权限会话下发信/回复前自动通过 `elicitInput` 弹出客户端原生确认卡（展示真实发件账号、收件人、主题与正文预览）。
 - **针对国内邮箱与网络环境深度适配**：
   - **网易 163 / 126 / yeah.net**：内置 `RFC 2971 (IMAP ID)` 自动身份握手（彻底解决常见开源插件的 `Unsafe Login` 报错）及 `GB18030 / GBK` 中文编码解析。
   - **个人 Gmail**：支持 `HTTP CONNECT` 与 `SOCKS5` 代理隧道直穿 `993 / 465` 端口，采用 16 位 Google 应用专用密码长期稳定在线（无测试版 OAuth 7 天强制掉线问题）。
