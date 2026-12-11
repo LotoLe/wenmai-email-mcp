@@ -39,7 +39,6 @@ function buildSendConfirmationMessage(preview: SendConfirmationPreview): string 
   if (preview.to.length > 0) lines.push(`• 收件人：${preview.to.join(', ')}`);
   if (preview.cc && preview.cc.length > 0) lines.push(`• 抄送：${preview.cc.join(', ')}`);
   if (preview.bcc && preview.bcc.length > 0) lines.push(`• 密送：${preview.bcc.join(', ')}`);
-  if (preview.replyMessageId) lines.push(`• 回复原邮件 ID：${preview.replyMessageId}`);
   lines.push(`• 主题：${preview.subject || '(无主题)'}`);
   if (preview.attachmentCount && preview.attachmentCount > 0) {
     lines.push(`• 附件数：${preview.attachmentCount} 个`);
