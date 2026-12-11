@@ -35,8 +35,8 @@
       "Write"
     ],
     "websiteURL": "https://wenmai-ai.com/",
-    "composerIcon": "./assets/icon.svg",
-    "logo": "./assets/logo.svg",
+    "composerIcon": "./assets/icon.png",
+    "logo": "./assets/logo.png",
     "defaultPrompt": [
       "打开个人邮箱管理台帮我添加邮箱",
       "查看我默认邮箱收件箱里最近 5 封未读邮件并总结待办",
