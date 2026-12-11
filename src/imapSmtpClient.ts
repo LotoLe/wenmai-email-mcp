@@ -42,6 +42,7 @@ export type ImapSmtpClientDependencies = {
 };
 
 const DEFAULT_COMMAND_TIMEOUT_MS = 25_000;
+const MAX_IMAP_LITERAL_BYTES = 25 * 1024 * 1024;
 
 /** Resolve default IMAPS (993) and SMTPS (465) endpoints for personal 163/126/yeah and Gmail accounts. */
 export function resolveImapSmtpPreset(provider: '163' | 'gmail', email: string): ImapSmtpPreset {
@@ -191,6 +192,12 @@ class ImapProtocolConnection {
   }
 
   private async readExactBytes(length: number, timeoutMs: number): Promise<Buffer> {
+    if (!Number.isFinite(length) || length < 0 || length > MAX_IMAP_LITERAL_BYTES) {
+      throw new EmailConnectorStageError(
+        'UNKNOWN',
+        `IMAP 邮件内容过大（${length} 字节，超出 25MB 安全上限）`
+      );
+    }
     while (this.buffer.length < length) {
       if (this.closed) {
         throw new Error('IMAP connection closed during literal transfer');

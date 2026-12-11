@@ -208,6 +208,10 @@ export class SetupWizardServer {
       }
 
       if (req.method === 'POST' && reqUrl.pathname === '/api/outlook-start') {
+        if (!resolveEnabledWizardProviders().includes('outlook')) {
+          this.sendJson(res, 403, { ok: false, error: '当前版本暂未启用 Outlook 授权' });
+          return;
+        }
         const body = await readJsonBody(req);
         const clientId = typeof body.clientId === 'string' ? body.clientId : undefined;
         const displayName = typeof body.displayName === 'string' ? body.displayName : undefined;
