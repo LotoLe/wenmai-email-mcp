@@ -198,6 +198,7 @@ async function runMcpServer(): Promise<void> {
           entrypoints: [
             {
               type: 'global',
+              presentation: 'dialog',
               quickAction: {
                 title: '个人邮箱管理台',
                 target: {

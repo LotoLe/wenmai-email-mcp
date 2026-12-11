@@ -5,7 +5,10 @@
  */
 
 import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { promises as fs } from 'node:fs';
 import * as http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
 import { sanitizeSecretMessage, type StandaloneEmailManager } from './store';
 import { buildBatchImportTemplateXlsx } from './tableImport';
 import type { EmailConnectorPermissionMode } from './types';
@@ -184,6 +187,20 @@ export async function dispatchWizardApi(
             failures: result.failures,
           },
           data: result.status,
+        },
+      };
+    }
+
+    if (upperMethod === 'POST' && pathname === '/api/save-import-template') {
+      const downloadsDir = path.join(os.homedir(), 'Downloads');
+      await fs.mkdir(downloadsDir, { recursive: true });
+      const targetPath = path.join(downloadsDir, 'email-import-template.xlsx');
+      await fs.writeFile(targetPath, buildBatchImportTemplateXlsx());
+      return {
+        status: 200,
+        payload: {
+          ok: true,
+          savedPath: targetPath,
         },
       };
     }
@@ -962,6 +979,46 @@ function renderWizardHtml(
     }
   });
 
+  window.addEventListener(
+    'keydown',
+    (event) => {
+      if (event.key !== 'Escape') return;
+      const confirmMask = document.getElementById('confirmModalMask');
+      if (confirmMask && confirmMask.classList.contains('open')) {
+        event.preventDefault();
+        event.stopPropagation();
+        resolveConfirmModal(false);
+        return;
+      }
+      const importMask = document.getElementById('importModalMask');
+      if (importMask && importMask.classList.contains('open')) {
+        event.preventDefault();
+        event.stopPropagation();
+        closeImportModal();
+        return;
+      }
+      const accountsMask = document.getElementById('accountsModalMask');
+      if (accountsMask && accountsMask.classList.contains('open')) {
+        event.preventDefault();
+        event.stopPropagation();
+        closeAccountsModal();
+        return;
+      }
+      const proxyMask = document.getElementById('proxyModalMask');
+      if (proxyMask && proxyMask.classList.contains('open')) {
+        event.preventDefault();
+        event.stopPropagation();
+        closeProxyModal();
+        return;
+      }
+      if (window.openai && typeof window.openai.requestClose === 'function') {
+        event.preventDefault();
+        window.openai.requestClose();
+      }
+    },
+    true
+  );
+
   document.addEventListener('click', (event) => {
     const anchor = event.target && event.target.closest ? event.target.closest('a[href]') : null;
     if (!anchor) return;
@@ -1278,7 +1335,21 @@ function renderWizardHtml(
 
   const IMPORT_TEMPLATE_XLSX_B64 = ${JSON.stringify(buildBatchImportTemplateXlsx().toString('base64'))};
 
-  function downloadImportTemplate() {
+  async function downloadImportTemplate() {
+    if (window.openai && typeof window.openai.callTool === 'function') {
+      try {
+        const res = await api('/api/save-import-template', 'POST', {});
+        showMsg(
+          'ok',
+          '<span>已将 Excel 模板保存至：' +
+            escapeHtml(res.savedPath || '~/Downloads/email-import-template.xlsx') +
+            '</span>'
+        );
+      } catch (e) {
+        showMsg('error', '保存模板失败：' + escapeHtml(e.message));
+      }
+      return;
+    }
     const binary = atob(IMPORT_TEMPLATE_XLSX_B64);
     const bytes = new Uint8Array(binary.length);
     for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
