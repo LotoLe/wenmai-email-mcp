@@ -1761,11 +1761,7 @@ function renderWizardHtml(
       document.getElementById('codeInput').value = '';
       if (document.getElementById('remarkInput')) document.getElementById('remarkInput').value = '';
       renderPanel();
-      showMsg(
-        'ok',
-        \`<span>已验证并绑定 <strong>\${escapeHtml(email)}</strong>，现在可回对话使用。</span>
-         <button class="btn btn-sm" onclick="openAccountsModal('all')">管理已绑邮箱 (\${state.totalConnected})</button>\`
-      );
+      showMsg('ok', \`<span>已验证并绑定 <strong>\${escapeHtml(email)}</strong>，现在可回对话使用。</span>\`);
     } catch (e) {
       showMsg('error', '连接验证失败：' + escapeHtml(e.message));
     } finally {
@@ -1798,11 +1794,7 @@ function renderWizardHtml(
         if (!state.outlookAwaitingAuth && (state.providerCounts?.outlook || 0) >= prevCount && state.totalConnected > 0) {
           clearInterval(poll);
           render();
-          showMsg(
-            'ok',
-            \`<span>Outlook 账号授权绑定成功。</span>
-             <button class="btn btn-sm" onclick="openAccountsModal('outlook')">查看已绑邮箱 (\${state.totalConnected})</button>\`
-          );
+          showMsg('ok', '<span>Outlook 账号授权绑定成功，现在可回对话使用。</span>');
         }
       }, 2000);
       setTimeout(() => clearInterval(poll), 180000);

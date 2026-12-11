@@ -1581,11 +1581,7 @@ ${lx(t)}
       document.getElementById('codeInput').value = '';
       if (document.getElementById('remarkInput')) document.getElementById('remarkInput').value = '';
       renderPanel();
-      showMsg(
-        'ok',
-        \`<span>\u5DF2\u9A8C\u8BC1\u5E76\u7ED1\u5B9A <strong>\${escapeHtml(email)}</strong>\uFF0C\u73B0\u5728\u53EF\u56DE\u5BF9\u8BDD\u4F7F\u7528\u3002</span>
-         <button class="btn btn-sm" onclick="openAccountsModal('all')">\u7BA1\u7406\u5DF2\u7ED1\u90AE\u7BB1 (\${state.totalConnected})</button>\`
-      );
+      showMsg('ok', \`<span>\u5DF2\u9A8C\u8BC1\u5E76\u7ED1\u5B9A <strong>\${escapeHtml(email)}</strong>\uFF0C\u73B0\u5728\u53EF\u56DE\u5BF9\u8BDD\u4F7F\u7528\u3002</span>\`);
     } catch (e) {
       showMsg('error', '\u8FDE\u63A5\u9A8C\u8BC1\u5931\u8D25\uFF1A' + escapeHtml(e.message));
     } finally {
@@ -1618,11 +1614,7 @@ ${lx(t)}
         if (!state.outlookAwaitingAuth && (state.providerCounts?.outlook || 0) >= prevCount && state.totalConnected > 0) {
           clearInterval(poll);
           render();
-          showMsg(
-            'ok',
-            \`<span>Outlook \u8D26\u53F7\u6388\u6743\u7ED1\u5B9A\u6210\u529F\u3002</span>
-             <button class="btn btn-sm" onclick="openAccountsModal('outlook')">\u67E5\u770B\u5DF2\u7ED1\u90AE\u7BB1 (\${state.totalConnected})</button>\`
-          );
+          showMsg('ok', '<span>Outlook \u8D26\u53F7\u6388\u6743\u7ED1\u5B9A\u6210\u529F\uFF0C\u73B0\u5728\u53EF\u56DE\u5BF9\u8BDD\u4F7F\u7528\u3002</span>');
         }
       }, 2000);
       setTimeout(() => clearInterval(poll), 180000);
