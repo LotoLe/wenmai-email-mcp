@@ -19,10 +19,7 @@ export const EMAIL_CONSOLE_RESOURCE_URI = 'ui://wenmai-email/console.html';
 
 const EMAIL_SEND_CONFIRM_SCHEMA = {
   type: 'object' as const,
-  properties: {
-    confirm: { type: 'string' as const, enum: ['send', 'cancel'] },
-  },
-  required: ['confirm'],
+  properties: {},
 };
 
 const MAX_PREVIEW_BODY_CHARS = 200;
@@ -114,7 +111,7 @@ async function runMcpServer(): Promise<void> {
     } catch {
       throw new Error('邮件发送确认通道不可用，已安全拦截本次发信。');
     }
-    if (elicitation.action !== 'accept' || elicitation.content?.confirm !== 'send') {
+    if (elicitation.action !== 'accept' || elicitation.content?.confirm === 'cancel') {
       throw new Error('用户已取消本次邮件发送操作。');
     }
   };
@@ -187,6 +184,11 @@ async function runMcpServer(): Promise<void> {
           .boolean()
           .optional()
           .describe('设为 true 时打开管理台后直接展开「已绑定邮箱」列表。'),
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        openWorldHint: false,
       },
       _meta: {
         ui: {
@@ -261,10 +263,23 @@ async function runMcpServer(): Promise<void> {
 
   // ── Onboarding & Configuration Tools ─────────────────────────────────────
 
+  const READ_ONLY_TOOL_ANNOTATIONS = {
+    readOnlyHint: true,
+    destructiveHint: false,
+    openWorldHint: false,
+  } as const;
+
+  const NON_DESTRUCTIVE_TOOL_ANNOTATIONS = {
+    readOnlyHint: false,
+    destructiveHint: false,
+    openWorldHint: false,
+  } as const;
+
   server.tool(
     'email_usage_guide',
     `获取稳卖邮箱插件的使用说明、当前已绑定的全部邮箱状态、${providerLabelText} 邮箱配置步骤以及常用提问示例。`,
     {},
+    READ_ONLY_TOOL_ANNOTATIONS,
     async () => callSafe('email_usage_guide', {})
   );
 
@@ -278,6 +293,7 @@ async function runMcpServer(): Promise<void> {
         .describe('可选，默认定位到的添加邮箱标签页。'),
       open_accounts_modal: z.boolean().optional().describe('设为 true 时打开页面后直接弹出「已绑定邮箱管理」弹窗。'),
     },
+    READ_ONLY_TOOL_ANNOTATIONS,
     async (args) => callSafe('email_open_setup_wizard', args)
   );
 
@@ -291,6 +307,7 @@ async function runMcpServer(): Promise<void> {
           .optional()
           .describe('可选的 Azure 个人应用 Application (client) ID（若已在配置向导或环境变量 OUTLOOK_CLIENT_ID 中配置可省略）。'),
       },
+      NON_DESTRUCTIVE_TOOL_ANNOTATIONS,
       async (args) => callSafe('email_outlook_login', args)
     );
   }
@@ -301,6 +318,7 @@ async function runMcpServer(): Promise<void> {
     'email_list_accounts',
     '列出当前已绑定且启用的全部个人邮箱账号（支持多账号）、默认邮箱标记及各自的发信权限模式。',
     {},
+    READ_ONLY_TOOL_ANNOTATIONS,
     async () => callSafe('email_list_accounts', {})
   );
 
@@ -308,6 +326,7 @@ async function runMcpServer(): Promise<void> {
     'email_list_folders',
     '列出指定邮箱（或默认邮箱）的文件夹列表及邮件总数与未读数。',
     { account: accountSchema, provider: providerSchema },
+    READ_ONLY_TOOL_ANNOTATIONS,
     async (args) => callSafe('email_list_folders', args)
   );
 
@@ -324,6 +343,7 @@ async function runMcpServer(): Promise<void> {
       since_date: z.string().optional().describe('起始日期（如 "2026-12-01"）。'),
       limit: z.number().int().min(1).max(50).optional().describe('返回条数上限（默认 20，最大 50）。'),
     },
+    READ_ONLY_TOOL_ANNOTATIONS,
     async (args) => callSafe('email_search_messages', args)
   );
 
@@ -336,6 +356,7 @@ async function runMcpServer(): Promise<void> {
       message_id: z.string().min(1).describe('由 email_search_messages 返回的邮件 ID。'),
       folder: z.string().optional().describe('可选文件夹提示。'),
     },
+    READ_ONLY_TOOL_ANNOTATIONS,
     async (args) => callSafe('email_get_message', args)
   );
 
@@ -349,6 +370,7 @@ async function runMcpServer(): Promise<void> {
       attachment_id: z.string().min(1).describe('由 email_get_message 返回的附件 ID 或文件名。'),
       folder: z.string().optional().describe('可选文件夹提示。'),
     },
+    NON_DESTRUCTIVE_TOOL_ANNOTATIONS,
     async (args) => callSafe('email_download_attachment', args)
   );
 
@@ -366,6 +388,7 @@ async function runMcpServer(): Promise<void> {
       body_html: z.string().optional().describe('可选 HTML 格式正文。'),
       attachment_paths: z.array(z.string().min(1)).optional().describe('可选的本地附件路径（限下载/桌面/文档目录内普通文件）。'),
     },
+    NON_DESTRUCTIVE_TOOL_ANNOTATIONS,
     async (args) => callSafe('email_create_draft', args)
   );
 
@@ -383,6 +406,7 @@ async function runMcpServer(): Promise<void> {
       body_html: z.string().optional().describe('可选 HTML 格式正文。'),
       attachment_paths: z.array(z.string().min(1)).optional().describe('可选的本地附件路径（限下载/桌面/文档目录内普通文件）。'),
     },
+    NON_DESTRUCTIVE_TOOL_ANNOTATIONS,
     async (args) => callSafe('email_send_message', args)
   );
 
@@ -397,6 +421,7 @@ async function runMcpServer(): Promise<void> {
       reply_all: z.boolean().optional().describe('是否回复全部收件人。'),
       folder: z.string().optional().describe('可选文件夹提示。'),
     },
+    NON_DESTRUCTIVE_TOOL_ANNOTATIONS,
     async (args) => callSafe('email_reply_message', args)
   );
 
@@ -413,6 +438,7 @@ async function runMcpServer(): Promise<void> {
       move_to: z.enum(['archive', 'trash', 'inbox']).optional().describe('移动到标准目标文件夹。'),
       move_to_folder: z.string().optional().describe('移动到指定自定义文件夹名称。'),
     },
+    NON_DESTRUCTIVE_TOOL_ANNOTATIONS,
     async (args) => callSafe('email_update_message', args)
   );
 

@@ -577,6 +577,15 @@ export async function searchImapMessages(
       if (searchCmd.length === 1) searchCmd.push(' ALL');
       const searchRes = await conn.command(searchCmd);
       uids = extractSearchUids(searchRes.lines);
+      // NetEase 163 UID SEARCH TEXT/FROM frequently returns empty `* SEARCH` on newly arrived
+      // messages or RFC 2047 Base64-encoded headers without throwing; fall back to decoded header scan.
+      if (uids.length === 0 && Boolean(options.query?.trim() || options.from?.trim())) {
+        needsClientFilter = true;
+        const fallbackCmd: ImapCommandPart[] = ['UID SEARCH', ...criteriaParts];
+        if (fallbackCmd.length === 1) fallbackCmd.push(' ALL');
+        const fallbackRes = await conn.command(fallbackCmd);
+        uids = extractSearchUids(fallbackRes.lines);
+      }
     } catch {
       // Fallback for IMAP servers (such as older NetEase nodes) that reject CHARSET UTF-8 SEARCH:
       // search by basic flags/date and filter recent decoded message headers in memory.
